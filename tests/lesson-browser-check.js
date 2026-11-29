@@ -1,3 +1,4 @@
+/* global Buffer */
 async (page, options = {}) => {
   const context = await page.context().browser().newContext({viewport: {width: 390, height: 844}});
   page = await context.newPage();
@@ -92,6 +93,7 @@ async (page, options = {}) => {
     await page.locator('[data-screen=study]').click(); await ready();
     check(await page.locator('[data-start=lesson]').count() === 0, 'Lesson offered when no words are due/new');
     check((await page.locator('.hero').innerText()).includes('up to date'), 'No-due Study lacks honest review status');
+    check(await page.getByText(/^Recall is up to date.*Next review:/).count() === 1, 'Recall hides its next due time on a multiple-choice set');
     check(await page.locator('[data-start=all]').count() === 1, 'No-due Study lost optional practice');
     passed.push('lesson completion and missed-word retry preserve future dates and show no-due status');
 
@@ -134,15 +136,24 @@ async (page, options = {}) => {
       return response.json();
     };
     const created = await recallPost('/api/authoring/decks', {requestId: unique + '-recall-deck', title: 'Single recall word', termLang: 'el', meaningLang: 'en', termDir: 'ltr', meaningDir: 'ltr'});
-    await recallPost(`/api/authoring/decks/${created.deck.id}/words`, {requestId: unique + '-recall-word', revision: created.deck.revision, words: [{term: 'βιβλίο', meaning: 'book'}]});
     await page.reload(); await ready();
     await page.locator('[data-screen=settings]').click();
-    await page.locator(`[name="learning-set"][value="${created.deck.id}"]`).check();
-    await ready();
+    await page.locator(`[name="learning-set"][value="${created.deck.id}"]`).check(); await ready();
+    await page.locator('[data-screen=study]').click(); await ready();
+    check(await page.getByText('Add a word to start a recall lesson.').count() === 1, 'Empty set has no recall state');
+    await page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
+    await page.locator('[data-add-word]').click();
+    await page.locator('#add-word-form [name=term]').fill('βιβλίο');
+    await page.locator('#add-word-form [name=meaning]').fill('book');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPa8AAAAASUVORK5CYII=', 'base64');
+    await page.locator('#word-image-file').setInputFiles({name: 'book.png', mimeType: 'image/png', buffer: png});
+    await page.locator('#add-word-form button[type=submit]').click();
+    await page.locator('#add-word-form').waitFor({state: 'detached'}); await ready();
     await page.locator('[data-screen=study]').click(); await ready();
     await page.getByRole('button', {name: 'Start recall lesson', exact: true}).click(); await ready();
     check((await state()).attempt.exercise === 'recall' && (await state()).questions.length === 1, 'Single-word recall did not start');
     check(await page.getByRole('button', {name: 'Got it', exact: true}).count() === 0, 'Recall exposes a grade before reveal');
+    await page.waitForFunction(() => document.querySelector('.quiz-image')?.naturalWidth === 1);
     check(!(await page.locator('.quiz-shell').innerText()).includes('βιβλίο'), 'Recall exposes the expected term before reveal');
     await page.locator('#recall-draft').fill('βιβλιο');
     await page.getByRole('button', {name: 'Reveal answer'}).click();
@@ -150,6 +161,14 @@ async (page, options = {}) => {
     check((await revealedTerm.innerText()) === 'βιβλίο', 'Reveal does not display the expected term');
     check(await revealedTerm.evaluate(element => document.activeElement === element), 'Reveal did not focus the expected term');
     check((await page.locator('.feedback').innerText()).includes('βιβλιο'), 'Draft is unavailable for self-grading');
+    await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pagehide', {persisted: true})));
+    check(!(await page.locator('.quiz-shell').innerText()).includes('βιβλιο'), 'Page hide did not scrub the rendered draft');
+    await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pageshow', {persisted: true})));
+    check(await page.locator('#recall-answer').count() === 0, 'Cached page restore retained an ungraded reveal');
+    check((await page.locator('#recall-draft').inputValue()) === '', 'Cached page restore retained the draft');
+    await page.locator('#recall-draft').fill('βιβλιο');
+    await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pagehide', {persisted: true})));
+    check((await page.locator('#recall-draft').inputValue()) === '', 'Page hide did not scrub the unrevealed input');
     await page.reload(); await ready();
     await page.locator('[data-resume]').click();
     check((await page.locator('#recall-draft').inputValue()) === '', 'An unsubmitted recall draft survived reload');
@@ -174,10 +193,14 @@ async (page, options = {}) => {
       check(await freshPage.locator('.feedback').innerText().then(value => value.includes('A word to revisit.')), 'Saved recall feedback is missing in another browser session');
     } finally { await freshContext.close(); }
     await page.reload(); await ready();
+    check(/resume recall lesson/i.test(await page.locator('[data-resume]').innerText()), 'Study does not identify a saved recall lesson');
     await page.locator('[data-resume]').click();
     check(JSON.stringify(await state()) === JSON.stringify(savedRecall), 'Saved recall grade changed on reload');
     await advance();
     check((await page.locator('h1').innerText()).includes('Lesson complete'), 'Recall did not report a completed lesson');
+    await page.getByRole('button', {name: 'Back to Study', exact: true}).click(); await ready();
+    check(await page.getByText(/^Last recall lesson:/).count() === 1, 'Study does not identify the last recall result');
+    await page.locator('[data-results]').click(); await ready();
     await page.locator('[data-start=mistakes]').click(); await ready();
     check((await state()).attempt.exercise === 'recall' && !(await state()).attempt.mode, 'Missed-word recall retry must be unscheduled');
     await page.getByRole('button', {name: 'Reveal answer'}).click();

@@ -230,14 +230,15 @@ async function useAttempt(value, current = generation) {
   }
   if (current !== generation) return;
   const withLanguages = word => ({...word, termLang: word.termLang || nextDeck.termLang, meaningLang: word.meaningLang || nextDeck.meaningLang});
-  if (attempt?.id !== value.id || position !== value.position || value.selected !== null) clearRecallPrompt();
+  const accepted = value.exercise === 'recall' && value.lastAnswer?.position === value.position ? value.lastAnswer.grade : value.selected;
+  if (attempt?.id !== value.id || position !== value.position || accepted !== null) clearRecallPrompt();
   attempt = value;
   attemptDeck = nextDeck;
   attemptSnapshotId = value.snapshotId || null;
   if (nextQuestions !== questions) questions = nextQuestions.map(question => ({word: withLanguages(question.word), options: question.options.map(withLanguages)}));
   answers = nextAnswers.map(answer => ({...answer, word: withLanguages(answer.word)}));
   position = value.position;
-  selected = value.selected;
+  selected = accepted;
 }
 
 async function refreshCatalog(current = generation) {
@@ -759,6 +760,11 @@ function canPractice() {
   catch { return false; }
 }
 
+function practiceLabel(value) {
+  if (value?.exercise === 'recall') return value.mode === 'lesson' ? 'recall lesson' : 'recall practice';
+  return value?.mode === 'lesson' ? 'lesson' : 'practice';
+}
+
 function study() {
   if (!deck) { emptyLearningSets('study'); return; }
   const active = questions.length > 0 && position < questions.length;
@@ -773,18 +779,18 @@ function study() {
     description = `${recallReview ? 'Multiple choice · ' : ''}${review.due} due for review · ${review.new} new words · Up to ${review.lessonSize} per lesson`;
     const next = review.nextDue === null ? '' : ` Next review: ${new Date(review.nextDue).toLocaleString()}.`;
     startAction = active
-      ? `<button class="primary" data-resume="true">Resume ${attempt?.mode === 'lesson' ? 'lesson' : 'practice'} ${icon('arrow')}</button>${available ? '<button class="text-button restart" data-start="lesson">Start a fresh multiple-choice lesson</button>' : ''}`
+      ? `<button class="primary" data-resume="true">Resume ${practiceLabel(attempt)} ${icon('arrow')}</button>${available ? '<button class="text-button restart" data-start="lesson">Start a fresh multiple-choice lesson</button>' : ''}`
       : available ? `<button class="primary" data-start="lesson">Start multiple-choice lesson ${icon('arrow')}</button>`
         : `<p class="muted">${canPractice() ? `Multiple-choice reviews are up to date.${escapeHtml(next)}` : 'Multiple choice needs four distinct words with different meanings.'}</p>`;
     if (canPractice()) startAction += '<button class="text-button" data-start="all">Practice all words</button>';
     if (recallReview && recallReview.due + recallReview.new > 0) {
       startAction += `<p class="muted">Recall · ${recallReview.due} due · ${recallReview.new} new</p><button class="secondary" data-start="recall">${active ? 'Start a fresh recall lesson' : 'Start recall lesson'}</button>`;
-    } else if (recallReview && !canPractice()) {
+    } else if (recallReview) {
       const nextRecall = recallReview.nextDue === null ? '' : ` Next review: ${new Date(recallReview.nextDue).toLocaleString()}.`;
       startAction += `<p class="muted">${terms().length ? `Recall is up to date.${escapeHtml(nextRecall)}` : 'Add a word to start a recall lesson.'}</p>`;
     }
   }
-  app.innerHTML = chrome(`<section class="intro"><h1>Study</h1></section><section class="hero"><div class="hero-copy"><p class="eyebrow">${escapeHtml(deck.title)}</p><h2>Practice your vocabulary</h2><p>${description}</p>${startAction}</div></section>${lastSession ? `<p class="footnote">Last ${lastSession.mode === 'lesson' ? 'lesson' : 'practice'}: ${lastSession.correct} of ${lastSession.total} correct.${serverBacked ? ' <button class="text-button" data-results="true">View results</button>' : ''}</p>` : ''}<section><div class="section-title"><h2>Vocabulary</h2><button class="text-button" data-screen="vocabulary">View vocabulary →</button></div><div class="preview-grid">${terms().slice(0,3).map(wordCard).join('')}</div></section>`, 'study');
+  app.innerHTML = chrome(`<section class="intro"><h1>Study</h1></section><section class="hero"><div class="hero-copy"><p class="eyebrow">${escapeHtml(deck.title)}</p><h2>Practice your vocabulary</h2><p>${description}</p>${startAction}</div></section>${lastSession ? `<p class="footnote">Last ${practiceLabel(lastSession)}: ${lastSession.correct} of ${lastSession.total} correct.${serverBacked ? ' <button class="text-button" data-results="true">View results</button>' : ''}</p>` : ''}<section><div class="section-title"><h2>Vocabulary</h2><button class="text-button" data-screen="vocabulary">View vocabulary →</button></div><div class="preview-grid">${terms().slice(0,3).map(wordCard).join('')}</div></section>`, 'study');
 }
 
 function emptyLearningSets(active) {
@@ -1093,7 +1099,7 @@ function startPractice({resume = false, onlyMissed = false, lesson = false, reca
 }
 
 function recallControls(word) {
-  if (recallRevealed) return `<section class="feedback"><div><strong id="recall-answer" tabindex="-1">${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small>${recallDraft ? `<small>Your answer: <bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}">${escapeHtml(recallDraft)}</bdi></small>` : ''}</div>${listenButton(word)}</section><div class="content-actions"><button class="primary" data-recall-grade="got_it">Got it</button><button class="secondary" data-recall-grade="review_again">Review again</button></div>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}`;
+  if (recallRevealed) return `<section class="feedback"><div><strong id="recall-answer" tabindex="-1">${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small>${recallDraft ? `<small data-recall-draft-display>Your answer: <bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}">${escapeHtml(recallDraft)}</bdi></small>` : ''}</div>${listenButton(word)}</section><div class="content-actions"><button class="primary" data-recall-grade="got_it">Got it</button><button class="secondary" data-recall-grade="review_again">Review again</button></div>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}`;
   return `<div class="content-form"><label for="recall-draft">Your answer (optional)</label><input id="recall-draft" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}" autocomplete="off" maxlength="256" value="${escapeHtml(recallDraft)}"><button class="primary wide" data-recall-reveal="true">Reveal answer</button></div>`;
 }
 
@@ -1119,7 +1125,7 @@ function results() {
   const missed = answers.filter(answer => !answer.correct);
   const lesson = serverBacked && attempt.mode === 'lesson';
   const recall = attempt?.exercise === 'recall';
-  lastSession = serverBacked ? {id: attempt.id, deckId: attempt.deckId, correct, total: answers.length, completedAt: attempt.completedAt, ...(lesson ? {mode: 'lesson'} : {})} : {correct, total: answers.length};
+  lastSession = serverBacked ? {id: attempt.id, deckId: attempt.deckId, correct, total: answers.length, completedAt: attempt.completedAt, ...(lesson ? {mode: 'lesson'} : {}), ...(recall ? {exercise: 'recall'} : {})} : {correct, total: answers.length};
   const rows = missed.map(({word}) => {
     const listen = listenButton(word);
     return `<div class="result-row">${word.image ? `<img src="${escapeHtml(word.image)}" alt="">` : ''}<div><strong>${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small></div>${listen}</div>`;
@@ -1779,6 +1785,10 @@ window.addEventListener('pagehide', () => {
   stopAudio();
   clearPasswordForm();
   clearTokenControls();
+  clearRecallPrompt();
+  const recallInput = app.querySelector('#recall-draft');
+  if (recallInput) recallInput.value = '';
+  app.querySelector('[data-recall-draft-display]')?.remove();
   const loginPassword = app.querySelector('#account-password');
   if (loginPassword) loginPassword.value = '';
 });
@@ -1787,6 +1797,7 @@ window.addEventListener('pageshow', event => {
     authoringEditor = null;
     clearPasswordForm();
     clearTokenControls();
+    clearRecallPrompt();
     if (serverBacked && user && screen === 'study' && !busy && !failedOperation) refreshStudy();
     else render();
   }

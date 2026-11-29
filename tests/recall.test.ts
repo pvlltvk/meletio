@@ -23,17 +23,23 @@ test('recall eligibility includes one word and respects the compact format bound
   try {
     assert.equal(training.current('one', 'single', true).recallReview?.new, 1);
     assert.equal(training.current('one', 'single', true).review.new, 0);
+    const legacySummary = training.current('one', 'single');
     assert.throws(() => start(training, 'empty'), {code: 'lesson_unavailable'});
     const attempt = start(training);
     assert.equal(attempt.exercise, 'recall');
     assert.equal(attempt.mode, 'lesson');
     assert.deepEqual(training.snapshot('one', attempt.id, true).questions, [{wordId: 'word-0', optionIds: []}]);
     assert.deepEqual(training.current('one', 'single', true).attempt, attempt);
+    assert.deepEqual(training.current('one', 'single'), {...legacySummary, activeExercise: 'recall'});
     assert.throws(() => training.owned('two', attempt.id, true), {code: 'not_found'});
     assert.throws(() => training.owned('one', attempt.id), {code: 'compact_required'});
     assert.throws(() => training.snapshot('one', attempt.id, false), {code: 'compact_required'});
     assert.throws(() => training.history('one', attempt.id, undefined, false), {code: 'compact_required'});
     assert.throws(() => training.mutate('one', 'start', undefined, {deckId: 'single', mode: 'lesson', exercise: 'recall', requestId: 'start'}), {code: 'compact_required'});
+    assert.throws(() => training.mutate('one', 'start', undefined, {deckId: 'single', mode: 'lesson', exercise: 'recall', requestId: 'fresh-legacy-start'}), {code: 'compact_required'});
+    assert.deepEqual(training.current('one', 'single', true).attempt, attempt);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM training_attempts').get()?.count, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM training_snapshots').get()?.count, 1);
   } finally { db.close(); }
 });
 
@@ -46,7 +52,11 @@ test('self-grade persists once, resumes before advance and keeps recall retries 
     const accepted = training.mutate('one', 'answer', attempt.id, body, true).attempt as CompactAttempt;
     assert.deepEqual(training.mutate('one', 'answer', attempt.id, body, true).attempt, accepted);
     assert.throws(() => training.mutate('one', 'answer', attempt.id, {...body, grade: 'got_it', requestId: 'stale'}, true), {code: 'stale_session'});
-    assert.equal(training.history('one', attempt.id, undefined, true).answers.length, 1);
+    assert.throws(() => training.mutate('one', 'answer', attempt.id, {...body, grade: 'got_it'}, true), {code: 'request_conflict'});
+    assert.deepEqual(training.history('one', attempt.id, undefined, true).answers,
+      [{position: 0, wordId: 'word-0', optionId: null, correct: false, grade: 'review_again'}]);
+    assert.equal(accepted.selected, null);
+    assert.equal(accepted.lastAnswer?.optionId, null);
     assert.equal(accepted.lastAnswer?.grade, 'review_again');
     assert.equal(accepted.correct, 0);
     assert.deepEqual(training.current('one', 'single', true).attempt, accepted);
@@ -75,6 +85,9 @@ test('recall success updates the review schedule shared with multiple choice', (
     const choice = training.mutate('one', 'start', undefined, {deckId: 'many', mode: 'lesson', requestId: 'choice'}, false).attempt;
     assert.equal(choice.exercise, undefined);
     assert.throws(() => training.mutate('one', 'answer', choice.id, {position: 0, revision: 0, grade: 'got_it', requestId: 'wrong-format'}, true), {code: 'invalid_request'});
+    const choiceWord = training.snapshot('one', choice.id).questions[0].wordId;
+    training.mutate('one', 'answer', choice.id, {position: 0, revision: 0, optionId: choiceWord, requestId: 'right-format'}, true);
+    assert.equal(training.current('one', 'many', true).recallReview?.new, 2);
   } finally { db.close(); }
 });
 

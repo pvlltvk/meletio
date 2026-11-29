@@ -84,7 +84,7 @@ export class Training {
     return (this.db.prepare('SELECT position, word_id, option_id, correct FROM training_answers WHERE attempt_id = ? AND position >= ? AND position < ? ORDER BY position LIMIT ?')
       .all(state.id, offset, state.answerCount, limit) as unknown as {position: number; word_id: string; option_id: string; correct: number}[])
       .map(row => ({position: row.position, wordId: row.word_id, optionId: row.option_id, correct: Boolean(row.correct),
-        ...(stored.exercise === 'recall' && isRecallGrade(row.option_id) ? {grade: row.option_id} : {})}));
+        ...(stored.exercise === 'recall' && isRecallGrade(row.option_id) ? {optionId: null, grade: row.option_id} : {})}));
   }
 
   history(userId: string, id: string, cursor?: string, compact?: boolean) {
@@ -115,13 +115,19 @@ export class Training {
       ...(state.mode === 'lesson' ? {mode: state.mode} : {}),
       deck: {...snapshot.deck, words: snapshot.words},
       questions: snapshot.questions.map(question => ({word: word(question.wordId), options: question.optionIds.map(word)})),
-      answers: this.answerRows(userId, state).map(answer => ({word: word(answer.wordId), optionId: answer.optionId, correct: answer.correct})),
+      answers: this.answerRows(userId, state).map(answer => {
+        if (answer.optionId === null) throw new Error('Multiple choice answer is missing an option.');
+        return {word: word(answer.wordId), optionId: answer.optionId, correct: answer.correct};
+      }),
       position: state.position, selected: state.selected, createdAt: state.createdAt, completedAt: state.completedAt};
   }
 
   private render(userId: string, state: State | CompactAttempt, compact: boolean): Attempt | CompactAttempt {
     const projection = 'answers' in state ? project(state) : 'storageVersion' in state ? project(state as StoredCompact) : state;
     requireCompact(projection, compact);
+    if (projection.exercise === 'recall') {
+      return {...projection, selected: null, lastAnswer: projection.lastAnswer && {...projection.lastAnswer, optionId: null}};
+    }
     if (compact) return projection;
     const attempt = 'answers' in state ? state : this.expand(userId, projection);
     checkBudget({attempt}, legacyLimit, 'compact_required', 'This practice is too large for the legacy format. Request format=compact.');
@@ -156,8 +162,10 @@ export class Training {
     const now = this.now();
     const review = this.reviews.summary(userId, deck, deck.words.filter(word => eligible.has(word.id)), now);
     const row = this.db.prepare("SELECT state FROM training_attempts WHERE user_id = ? AND deck_id = ? AND status = 'active'").get(userId, deckId) as StoredAttempt | undefined;
-    const result = {attempt: row ? this.render(userId, JSON.parse(row.state) as State, compact) : null, latestResult: this.results(userId, deckId)[0] || null, review,
-      ...(compact ? {recallReview: this.reviews.summary(userId, deck, deck.words, now)} : {})};
+    const active = row ? JSON.parse(row.state) as State : null;
+    const hideRecall = !compact && active?.exercise === 'recall';
+    const result = {attempt: active && !hideRecall ? this.render(userId, active, compact) : null, latestResult: this.results(userId, deckId)[0] || null, review,
+      ...(hideRecall ? {activeExercise: 'recall' as const} : {}), ...(compact ? {recallReview: this.reviews.summary(userId, deck, deck.words, now)} : {})};
     if (!compact) checkBudget(result, legacyLimit, 'compact_required', 'This practice is too large for the legacy format. Request format=compact.');
     return result;
   }

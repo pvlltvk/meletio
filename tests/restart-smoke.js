@@ -207,8 +207,6 @@ async function main() {
     assert.equal(history.answers.length, 1);
     assert.equal(history.answers[0].grade, recallBody.grade);
     console.log('PASS: recall format, first grade and saved feedback survive real process restarts');
-
-
   } finally { await stop(); await rm(directory, {recursive: true, force: true}); }
 }
 

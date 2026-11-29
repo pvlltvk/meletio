@@ -95,7 +95,7 @@ export interface TrainingAnswer {
   grade?: RecallGrade;
   position: number;
   wordId: string;
-  optionId: string;
+  optionId: string | null;
   correct: boolean;
 }
 
