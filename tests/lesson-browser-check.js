@@ -169,7 +169,7 @@ async (page, options = {}) => {
     check((await revealedTerm.innerText()) === 'βιβλίο', 'Reveal does not display the expected term');
     check(await revealedTerm.evaluate(element => document.activeElement === element), 'Reveal did not focus the expected term');
     check((await page.locator('.feedback').innerText()).includes('βιβλιο'), 'Draft is unavailable for self-grading');
-    check(await page.locator('#recall-match').innerText().then(value => value.startsWith('Incorrect.')), 'A missing Greek accent was not marked incorrect');
+    check(await page.locator('#recall-match').innerText() === 'Incorrect.', 'A missing Greek accent did not get the short error label');
     check(await page.locator('.feedback.wrong').count() === 1, 'Incorrect typed answer has no error style');
     check((await state()).answers.length === 0, 'Checking an answer saved a grade');
     await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pagehide', {persisted: true})));
