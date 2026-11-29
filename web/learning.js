@@ -21,6 +21,15 @@
     return normalized;
   }
 
+  function checkRecallAnswer(answer, expected, language) {
+    const typed = answer.trim().replace(/\s+/g, ' ').normalize('NFC');
+    if (!typed) return null;
+    const term = expected.trim().replace(/\s+/g, ' ').normalize('NFC');
+    const options = {usage: 'search', sensitivity: 'accent', ignorePunctuation: false};
+    try { return new Intl.Collator(language, options).compare(typed, term) === 0; }
+    catch { return new Intl.Collator('und', options).compare(typed, term) === 0; }
+  }
+
   function shuffle(items, random) {
     const result = [...items];
     for (let index = result.length - 1; index > 0; index--) {
@@ -179,5 +188,5 @@
     }
   }
 
-  return {AudioController, buildQuestions, normalizeSearch};
+  return {AudioController, buildQuestions, checkRecallAnswer, normalizeSearch};
 });

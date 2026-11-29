@@ -43,8 +43,9 @@ words filling the remaining places. Each learner and learning set has independen
 review dates. Resume keeps the same questions, choices and saved feedback.
 
 Choose **Start recall lesson** to recall the term from its meaning and optional
-picture. You can type an answer privately in the current page, reveal the term,
-then choose **Got it** or **Review again**. Recall works with a single word and
+picture. If you type an answer, **Reveal answer** checks it against the expected
+term, ignoring case and extra spaces while checking accents and punctuation.
+Choose **Got it** or **Review again** to record your grade. Recall works with a single word and
 uses the same review dates as multiple choice. Meletio saves the lesson format,
 grades and position so you can resume on another device.
 

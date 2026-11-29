@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {AudioController, buildQuestions, normalizeSearch} = require('../web/learning.js');
+const {AudioController, buildQuestions, checkRecallAnswer, normalizeSearch} = require('../web/learning.js');
 
 const word = (id, term, termLang = 'en', meaning = `meaning ${id}`) => ({
   id: String(id),
@@ -10,6 +10,16 @@ const word = (id, term, termLang = 'en', meaning = `meaning ${id}`) => ({
 });
 
 const random = () => 0.4;
+
+test('typed recall ignores case and spacing but checks accents and punctuation', () => {
+  assert.equal(checkRecallAnswer('  ', 'γάτα', 'el'), null);
+  assert.equal(checkRecallAnswer('  ΓΆΤΑ  ', 'γάτα', 'el'), true);
+  assert.equal(checkRecallAnswer('γατα', 'γάτα', 'el'), false);
+  assert.equal(checkRecallAnswer('γάτα!', 'γάτα', 'el'), false);
+  assert.equal(checkRecallAnswer('  GOOD  MORNING ', 'good morning', 'en'), true);
+  assert.equal(checkRecallAnswer('I', 'ı', 'tr'), true);
+  assert.equal(checkRecallAnswer('word', 'Word', 'bad_locale'), true);
+});
 
 test('search folds Greek accents and final sigma but preserves other-language distinctions', () => {
   assert.equal(normalizeSearch('ΚΑΦΈΣ', 'el'), 'καφεσ');

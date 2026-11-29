@@ -155,12 +155,23 @@ async (page, options = {}) => {
     check(await page.getByRole('button', {name: 'Got it', exact: true}).count() === 0, 'Recall exposes a grade before reveal');
     await page.waitForFunction(() => document.querySelector('.quiz-image')?.naturalWidth === 1);
     check(!(await page.locator('.quiz-shell').innerText()).includes('βιβλίο'), 'Recall exposes the expected term before reveal');
+    await page.getByRole('button', {name: 'Reveal answer'}).click();
+    const neutralTone = await page.locator('.feedback').evaluate(element => {
+      const {color, backgroundColor} = window.getComputedStyle(element);
+      return {color, backgroundColor, defaultColor: window.getComputedStyle(document.body).color};
+    });
+    check(neutralTone.color === neutralTone.defaultColor, 'A reveal without a typed answer is not neutral');
+    check(await page.locator('#recall-match').count() === 0, 'An empty draft got a correctness result');
+    await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pageshow', {persisted: true})));
     await page.locator('#recall-draft').fill('βιβλιο');
     await page.getByRole('button', {name: 'Reveal answer'}).click();
     const revealedTerm = page.locator('#recall-answer');
     check((await revealedTerm.innerText()) === 'βιβλίο', 'Reveal does not display the expected term');
     check(await revealedTerm.evaluate(element => document.activeElement === element), 'Reveal did not focus the expected term');
     check((await page.locator('.feedback').innerText()).includes('βιβλιο'), 'Draft is unavailable for self-grading');
+    check(await page.locator('#recall-match').innerText().then(value => value.startsWith('Incorrect.')), 'A missing Greek accent was not marked incorrect');
+    check(await page.locator('.feedback.wrong').count() === 1, 'Incorrect typed answer has no error style');
+    check((await state()).answers.length === 0, 'Checking an answer saved a grade');
     await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pagehide', {persisted: true})));
     check(!(await page.locator('.quiz-shell').innerText()).includes('βιβλιο'), 'Page hide did not scrub the rendered draft');
     await page.evaluate(() => window.dispatchEvent(new window.PageTransitionEvent('pageshow', {persisted: true})));
@@ -175,6 +186,7 @@ async (page, options = {}) => {
     await page.getByRole('button', {name: 'Reveal answer'}).click();
     await page.getByRole('button', {name: 'Review again', exact: true}).click();
     await page.locator('#continue').waitFor(); await ready();
+    check(await page.locator('.feedback.wrong').evaluate(element => window.getComputedStyle(element).backgroundColor) !== neutralTone.backgroundColor, 'Review again looks like the ungraded reveal');
     const savedRecall = await state();
     const freshContext = await page.context().browser().newContext();
     try {
@@ -203,9 +215,14 @@ async (page, options = {}) => {
     await page.locator('[data-results]').click(); await ready();
     await page.locator('[data-start=mistakes]').click(); await ready();
     check((await state()).attempt.exercise === 'recall' && !(await state()).attempt.mode, 'Missed-word recall retry must be unscheduled');
+    await page.locator('#recall-draft').fill('  ΒΙΒΛΊΟ  ');
     await page.getByRole('button', {name: 'Reveal answer'}).click();
+    check(await page.locator('#recall-match').innerText() === 'Matches the expected answer.', 'A correct typed answer was not recognised');
+    check(await page.locator('.feedback.wrong').count() === 0, 'A correct typed answer uses the error style');
+    check((await state()).answers.length === 0, 'Checking a correct answer saved a grade');
     await page.getByRole('button', {name: 'Got it', exact: true}).click();
     await page.locator('#continue').waitFor(); await ready();
+    check(await page.locator('.feedback').evaluate(element => window.getComputedStyle(element).backgroundColor) !== neutralTone.backgroundColor, 'Got it looks like the ungraded reveal');
     await advance();
     check(await page.getByRole('button', {name: 'Back to Study', exact: true}).count() === 1, 'Single-word recall retry has no way back to Study');
     passed.push('one-word recall reveal, local draft, saved feedback resume, results and retry');

@@ -1,4 +1,4 @@
-const {AudioController, buildQuestions, normalizeSearch} = Learning;
+const {AudioController, buildQuestions, checkRecallAnswer, normalizeSearch} = Learning;
 const serverBacked = document.body.dataset.server === 'true';
 const data = serverBacked ? {uiLanguage: 'en', decks: []} : DATA;
 const app = document.querySelector('#app');
@@ -1099,7 +1099,12 @@ function startPractice({resume = false, onlyMissed = false, lesson = false, reca
 }
 
 function recallControls(word) {
-  if (recallRevealed) return `<section class="feedback"><div><strong id="recall-answer" tabindex="-1">${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small>${recallDraft ? `<small data-recall-draft-display>Your answer: <bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}">${escapeHtml(recallDraft)}</bdi></small>` : ''}</div>${listenButton(word)}</section><div class="content-actions"><button class="primary" data-recall-grade="got_it">Got it</button><button class="secondary" data-recall-grade="review_again">Review again</button></div>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}`;
+  if (recallRevealed) {
+    const match = checkRecallAnswer(recallDraft, word.term, word.termLang);
+    const tone = match === null ? ' recall-reveal' : match ? '' : ' wrong';
+    const checked = match === null ? '' : `<div data-recall-draft-display><small id="recall-match">${match ? 'Matches the expected answer.' : 'Incorrect. Your answer doesn’t match the expected answer.'}</small><small>Your answer: <bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}">${escapeHtml(recallDraft)}</bdi></small></div>`;
+    return `<section class="feedback${tone}"><div><strong id="recall-answer" tabindex="-1"${match === null ? '' : ' aria-describedby="recall-match"'}>${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small>${checked}</div>${listenButton(word)}</section><div class="content-actions"><button class="primary" data-recall-grade="got_it">Got it</button><button class="secondary" data-recall-grade="review_again">Review again</button></div>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}`;
+  }
   return `<div class="content-form"><label for="recall-draft">Your answer (optional)</label><input id="recall-draft" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}" autocomplete="off" maxlength="256" value="${escapeHtml(recallDraft)}"><button class="primary wide" data-recall-reveal="true">Reveal answer</button></div>`;
 }
 
