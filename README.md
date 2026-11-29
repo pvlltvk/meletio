@@ -38,9 +38,15 @@ Phone access and VPS deployment need separate network/HTTPS configuration.
 
 ## Lessons and review
 
-Study offers **Start lesson**: up to 10 words, with due reviews first and new
+Study offers **Start multiple-choice lesson**: up to 10 words, with due reviews first and new
 words filling the remaining places. Each learner and learning set has independent
 review dates. Resume keeps the same questions, choices and saved feedback.
+
+Choose **Start recall lesson** to recall the term from its meaning and optional
+picture. You can type an answer privately in the current page, reveal the term,
+then choose **Got it** or **Review again**. Recall works with a single word and
+uses the same review dates as multiple choice. Meletio saves the lesson format,
+grades and position so you can resume on another device.
 
 A correct lesson answer schedules the next review after 1 day, then 3, 7, 14 and
 30 days for consecutive correct reviews, capped at 30 days. A wrong answer resets
@@ -51,7 +57,7 @@ Intervals are elapsed time from the server's saved answer, rather than midnight.
 Study shows due/new counts and the next review time when you are up to date.
 **Practice all words** and missed-word retries remain available without changing
 review dates. Lessons still use choices from the full learning set; even a
-one-word lesson needs enough distinct words and meanings for four choices.
+one-word multiple-choice lesson needs enough distinct words and meanings for four choices.
 
 Scheduling starts fresh when this feature is installed; existing practice history
 is kept. Editing a term, meaning or language makes that word new for scheduling.

@@ -28,10 +28,13 @@ export interface Question {
   options: Word[];
 }
 
+export type RecallGrade = 'got_it' | 'review_again';
+
 export interface Attempt {
   id: string;
   deckId: string;
   mode?: 'lesson';
+  exercise?: 'recall';
   status: 'active' | 'completed' | 'superseded';
   revision: number;
   deck: Deck;
@@ -89,6 +92,7 @@ export interface DeckMetadata {
 }
 
 export interface TrainingAnswer {
+  grade?: RecallGrade;
   position: number;
   wordId: string;
   optionId: string;
@@ -105,6 +109,7 @@ export interface CompactAttempt {
   id: string;
   deckId: string;
   mode?: 'lesson';
+  exercise?: 'recall';
   status: Attempt['status'];
   revision: number;
   snapshotId: string;

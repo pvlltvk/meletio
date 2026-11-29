@@ -33,12 +33,13 @@ Create sets and add words in the browser, using the same endpoints. Vocabulary
 no longer depends on Anki desktop. New words can include a picture and a human
 recording; interrupted saves have explicit retries.
 
-## Planned
-
 ### 3. Recall practice
 
-A second exercise type alongside multiple choice: type the answer, or reveal it
-and grade yourself.
+A second exercise type alongside multiple choice. Think of an answer or type it,
+then reveal the term and grade yourself. Recall lessons share word review dates
+with multiple choice.
+
+## Planned
 
 ### 4. Supported self-hosting
 

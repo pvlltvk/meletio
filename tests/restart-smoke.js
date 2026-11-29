@@ -179,6 +179,36 @@ async function main() {
     assert.equal(revoked.status, 401);
     console.log('PASS: native vocabulary, private media, authoring tokens, revocation and all write receipts survive real process restarts');
 
+    const {attempt: recall} = await request('/api/training?format=compact',
+      {deckId: native.deck.id, mode: 'lesson', exercise: 'recall', requestId: randomUUID()});
+    assert.equal(recall.exercise, 'recall');
+    await stop();
+    await start();
+    assert.deepEqual((await request(`/api/training/${recall.id}?format=compact`)).attempt, recall);
+    const recallAnswer = `/api/training/${recall.id}/answer?format=compact`;
+    const competingGrades = ['got_it', 'review_again'].map(grade => ({position: 0, revision: 0, grade, requestId: randomUUID()}));
+    const replies = await Promise.all(competingGrades.map(body => fetch(origin + recallAnswer, {method: 'POST',
+      headers: {Origin: origin, 'Content-Type': 'application/json', Cookie: cookie}, body: JSON.stringify(body)})));
+    assert.deepEqual(replies.map(reply => reply.status).sort(), [200, 409]);
+    const winner = replies.findIndex(reply => reply.ok);
+    const loser = 1 - winner;
+    assert.equal((await replies[loser].json()).error.code, 'stale_session');
+    const {attempt: graded} = await replies[winner].json();
+    const recallBody = competingGrades[winner];
+    const review = await request(`/api/training?deckId=${native.deck.id}&format=compact`);
+    assert.equal(review.recallReview.new, 3);
+    const delay = recallBody.grade === 'got_it' ? 86_400_000 : 600_000;
+    assert.ok(review.recallReview.nextDue <= review.recallReview.asOf + delay && review.recallReview.nextDue > review.recallReview.asOf + delay - 10_000);
+    await stop();
+    await start();
+    assert.deepEqual((await request(`/api/training/${recall.id}?format=compact`)).attempt, graded);
+    assert.deepEqual(await request(`/api/training/${recall.id}/answer?format=compact`, recallBody), {attempt: graded});
+    const history = await request(`/api/training/${recall.id}/answers?format=compact`);
+    assert.equal(history.answers.length, 1);
+    assert.equal(history.answers[0].grade, recallBody.grade);
+    console.log('PASS: recall format, first grade and saved feedback survive real process restarts');
+
+
   } finally { await stop(); await rm(directory, {recursive: true, force: true}); }
 }
 

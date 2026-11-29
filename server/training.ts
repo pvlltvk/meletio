@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import {transaction} from './database';
 import {ContentRepository, deckMetadata} from './content';
 import {Reviews} from './reviews';
-import {ApiError, fields, invalid, stringField, type Attempt, type CompactAttempt, type Content, type Deck, type Question, type TrainingAnswer, type TrainingSnapshot, type Word} from './types';
+import {ApiError, fields, invalid, stringField, type Attempt, type CompactAttempt, type Content, type Deck, type Question, type RecallGrade, type TrainingAnswer, type TrainingSnapshot, type Word} from './types';
 
 const {buildQuestions} = require(resolve(__dirname, '../../web/learning.js')) as {buildQuestions: (words: Word[]) => Question[]};
 const snapshotLimit = 2 * 1024 * 1024;
@@ -39,6 +39,14 @@ function snapshotFrom(deck: Deck, questions: Question[]): TrainingSnapshot {
     questions: questions.map(question => ({wordId: question.word.id, optionIds: question.options.map(option => option.id)}))};
 }
 
+function isRecallGrade(value: unknown): value is RecallGrade {
+  return value === 'got_it' || value === 'review_again';
+}
+
+function requireCompact(state: State | CompactAttempt, compact: boolean | undefined) {
+  if (state.exercise === 'recall' && compact === false) throw new ApiError(422, 'compact_required', 'Recall requires compact training format.');
+}
+
 function checkBudget(value: unknown, limit: number, code: string, message: string) {
   if (Buffer.byteLength(JSON.stringify(value)) > limit) throw new ApiError(422, code, message);
 }
@@ -58,8 +66,9 @@ export class Training {
     return JSON.parse(row.state) as State;
   }
 
-  snapshot(userId: string, id: string): TrainingSnapshot {
+  snapshot(userId: string, id: string, compact?: boolean): TrainingSnapshot {
     const state = this.stored(userId, id);
+    requireCompact(state, compact);
     const row = this.db.prepare('SELECT content FROM training_snapshots WHERE id = ? AND owner_id = ?').get(id, userId) as {content: string} | undefined;
     const snapshot = row ? JSON.parse(row.content) as TrainingSnapshot : !normalized(state) ? snapshotFrom(state.deck, state.questions) : undefined;
     if (!snapshot) throw new ApiError(404, 'not_found', 'Practice snapshot not found.');
@@ -74,11 +83,13 @@ export class Training {
     }
     return (this.db.prepare('SELECT position, word_id, option_id, correct FROM training_answers WHERE attempt_id = ? AND position >= ? AND position < ? ORDER BY position LIMIT ?')
       .all(state.id, offset, state.answerCount, limit) as unknown as {position: number; word_id: string; option_id: string; correct: number}[])
-      .map(row => ({position: row.position, wordId: row.word_id, optionId: row.option_id, correct: Boolean(row.correct)}));
+      .map(row => ({position: row.position, wordId: row.word_id, optionId: row.option_id, correct: Boolean(row.correct),
+        ...(stored.exercise === 'recall' && isRecallGrade(row.option_id) ? {grade: row.option_id} : {})}));
   }
 
-  history(userId: string, id: string, cursor?: string) {
+  history(userId: string, id: string, cursor?: string, compact?: boolean) {
     const state = project(this.stored(userId, id));
+    requireCompact(state, compact);
     if (cursor !== undefined && (!/^(0|[1-9][0-9]{0,9})$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) invalid('Invalid answer cursor.');
     const offset = cursor === undefined ? 0 : Number(cursor);
     if (offset > state.answerCount) invalid('Invalid answer cursor.');
@@ -110,6 +121,7 @@ export class Training {
 
   private render(userId: string, state: State | CompactAttempt, compact: boolean): Attempt | CompactAttempt {
     const projection = 'answers' in state ? project(state) : 'storageVersion' in state ? project(state as StoredCompact) : state;
+    requireCompact(projection, compact);
     if (compact) return projection;
     const attempt = 'answers' in state ? state : this.expand(userId, projection);
     checkBudget({attempt}, legacyLimit, 'compact_required', 'This practice is too large for the legacy format. Request format=compact.');
@@ -126,7 +138,7 @@ export class Training {
   private summary(state: State) {
     const attempt = project(state);
     return {id: attempt.id, deckId: attempt.deckId, correct: attempt.correct, total: attempt.answerCount, completedAt: attempt.completedAt,
-      ...(attempt.mode === 'lesson' ? {mode: attempt.mode} : {})};
+      ...(attempt.mode === 'lesson' ? {mode: attempt.mode} : {}), ...(attempt.exercise ? {exercise: attempt.exercise} : {})};
   }
 
   results(userId: string, deckId: string) {
@@ -141,9 +153,11 @@ export class Training {
     try { questions = buildQuestions(this.words(deck)); }
     catch {}
     const eligible = new Set(questions.map(question => question.word.id));
-    const review = this.reviews.summary(userId, deck, deck.words.filter(word => eligible.has(word.id)), this.now());
+    const now = this.now();
+    const review = this.reviews.summary(userId, deck, deck.words.filter(word => eligible.has(word.id)), now);
     const row = this.db.prepare("SELECT state FROM training_attempts WHERE user_id = ? AND deck_id = ? AND status = 'active'").get(userId, deckId) as StoredAttempt | undefined;
-    const result = {attempt: row ? this.render(userId, JSON.parse(row.state) as State, compact) : null, latestResult: this.results(userId, deckId)[0] || null, review};
+    const result = {attempt: row ? this.render(userId, JSON.parse(row.state) as State, compact) : null, latestResult: this.results(userId, deckId)[0] || null, review,
+      ...(compact ? {recallReview: this.reviews.summary(userId, deck, deck.words, now)} : {})};
     if (!compact) checkBudget(result, legacyLimit, 'compact_required', 'This practice is too large for the legacy format. Request format=compact.');
     return result;
   }
@@ -156,10 +170,10 @@ export class Training {
     return deck.words.map(word => ({...word, termLang: word.termLang || deck.termLang, meaningLang: word.meaningLang || deck.meaningLang}));
   }
 
-  private create(userId: string, deck: Deck, missed?: Set<string>, lesson = false): StoredCompact {
+  private create(userId: string, deck: Deck, missed?: Set<string>, lesson = false, recall = false): StoredCompact {
     const words = this.words(deck);
     let questions: Question[];
-    try { questions = buildQuestions(words); }
+    try { questions = recall ? words.map(word => ({word, options: []})) : buildQuestions(words); }
     catch { invalid('This deck needs four distinct terms with different meanings.'); }
     if (lesson) {
       const eligible = new Set(questions.map(question => question.word.id));
@@ -169,7 +183,7 @@ export class Training {
     }
     if (missed) questions = questions.filter(question => missed.has(question.word.id));
     if (!questions.length) invalid('There are no missed words to practice.');
-    const snapshot = snapshotFrom(deck, questions);
+    const snapshot = snapshotFrom(recall ? {...deck, words: questions.map(question => question.word)} : deck, questions);
     checkBudget(snapshot, snapshotLimit, 'snapshot_too_large', 'This learning set exceeds the practice snapshot limit.');
     const rows = this.db.prepare("SELECT state FROM training_attempts WHERE user_id = ? AND deck_id = ? AND status = 'active'").all(userId, deck.id) as unknown as StoredAttempt[];
     for (const row of rows) {
@@ -179,7 +193,7 @@ export class Training {
     }
     const id = randomUUID();
     const state: StoredCompact = {storageVersion: 2, id, deckId: deck.id, status: 'active', revision: 0, snapshotId: id,
-      ...(lesson ? {mode: 'lesson' as const} : {}),
+      ...(lesson ? {mode: 'lesson' as const} : {}), ...(recall ? {exercise: 'recall' as const} : {}),
       position: 0, selected: null, answerCount: 0, correct: 0, total: questions.length, lastAnswer: null, createdAt: this.now(), completedAt: null};
     this.db.prepare('INSERT INTO training_attempts VALUES (?, ?, ?, ?, ?, ?, NULL)').run(id, userId, deck.id, state.status, JSON.stringify(state), state.createdAt);
     this.db.prepare('INSERT INTO training_snapshots (id, owner_id, content) VALUES (?, ?, ?)').run(id, userId, JSON.stringify(snapshot));
@@ -216,9 +230,10 @@ export class Training {
   mutate(userId: string, action: string, id: string | undefined, body: Record<string, unknown>, compact = false) {
     if (id) this.stored(userId, id);
     if (!['start', 'answer', 'advance', 'retry'].includes(action)) invalid('Invalid practice action.');
-    const allowed = action === 'start' ? ['deckId', 'mode', 'requestId'] : action === 'answer' ? ['position', 'optionId', 'revision', 'requestId'] : action === 'advance' ? ['position', 'revision', 'requestId'] : ['requestId'];
+    const allowed = action === 'start' ? ['deckId', 'mode', 'exercise', 'requestId'] : action === 'answer' ? ['position', 'optionId', 'grade', 'revision', 'requestId'] : action === 'advance' ? ['position', 'revision', 'requestId'] : ['requestId'];
     fields(body, allowed);
     if (action === 'start' && body.mode !== undefined && body.mode !== 'lesson' && body.mode !== 'practice') invalid('Invalid practice mode.');
+    if (action === 'start' && body.exercise !== undefined && (body.exercise !== 'recall' || body.mode !== 'lesson')) invalid('Invalid lesson exercise.');
     if (action === 'answer' || action === 'advance') {
       if (!Number.isSafeInteger(body.position) || (body.position as number) < 0 || !Number.isSafeInteger(body.revision) || (body.revision as number) < 0) invalid('Invalid practice position or revision.');
     }
@@ -235,31 +250,37 @@ export class Training {
       }
       let state: State;
       if (action === 'start') {
-        state = this.create(userId, this.content.deck(userId, stringField(body.deckId, 'learning set')), undefined, body.mode === 'lesson');
+        state = this.create(userId, this.content.deck(userId, stringField(body.deckId, 'learning set')), undefined, body.mode === 'lesson', body.exercise === 'recall');
       } else {
         state = this.stored(userId, id!);
+        requireCompact(state, compact);
         if (action === 'retry') {
           if (state.status !== 'completed') throw new ApiError(409, 'not_completed', 'Finish this session before retrying missed words.');
           const snapshot = this.snapshot(userId, state.id);
           const current = this.content.deck(userId, state.deckId);
           const retained = new Set(current.words.map(word => word.id));
           const missed = new Set(this.answerRows(userId, project(state)).filter(answer => !answer.correct).map(answer => answer.wordId));
-          state = this.create(userId, {...snapshot.deck, words: snapshot.words.filter(word => retained.has(word.id))}, missed);
+          state = this.create(userId, {...snapshot.deck, words: snapshot.words.filter(word => retained.has(word.id))}, missed, false, state.exercise === 'recall');
         } else {
           if (state.status !== 'active' || body.revision !== state.revision || body.position !== state.position) throw new ApiError(409, 'stale_session', 'Practice changed. Reload to resume the saved session.');
           if (action === 'answer') {
-            const optionId = stringField(body.optionId, 'answer');
             if (state.selected !== null) throw new ApiError(409, 'already_answered', 'The first answer is already saved.');
             const question = this.question(userId, state);
-            if (!question.optionIds.includes(optionId)) invalid('Choose one of the offered answers.');
-            const correct = optionId === question.wordId;
+            const recall = state.exercise === 'recall';
+            const grade = body.grade;
+            if (recall ? body.optionId !== undefined || !isRecallGrade(grade) : grade !== undefined) invalid('Use an answer for the current exercise.');
+            // Recall rows store the self-grade in the required option column.
+            const optionId = recall && isRecallGrade(grade) ? grade : stringField(body.optionId, 'answer');
+            if (!recall && !question.optionIds.includes(optionId)) invalid('Choose one of the offered answers.');
+            const correct = recall ? optionId === 'got_it' : optionId === question.wordId;
             this.reviewAnswer(userId, state, question.wordId, correct);
             state.selected = optionId;
             if (normalized(state)) {
               this.db.prepare('INSERT INTO training_answers (attempt_id, position, word_id, option_id, correct) VALUES (?, ?, ?, ?, ?)').run(state.id, state.position, question.wordId, optionId, Number(correct));
               state.answerCount++;
               state.correct += Number(correct);
-              state.lastAnswer = {position: state.position, wordId: question.wordId, optionId, correct};
+              state.lastAnswer = {position: state.position, wordId: question.wordId, optionId, correct,
+                ...(recall && isRecallGrade(grade) ? {grade} : {})};
             } else state.answers.push({word: state.questions[state.position].word, optionId, correct});
           } else {
             if (state.selected === null) throw new ApiError(409, 'not_answered', 'Answer before continuing.');
