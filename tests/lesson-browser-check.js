@@ -39,6 +39,16 @@ async (page, options = {}) => {
       for (const direction of ['ltr', 'rtl']) {
         await page.evaluate(direction => { document.documentElement.dir = direction; }, direction);
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Lesson Study overflows at ${viewport.width}/${direction}`);
+        const studyActions = await page.evaluate(() => {
+          const lesson = document.querySelector('[data-start=lesson]').getBoundingClientRect();
+          const practice = document.querySelector('[data-start=all]').getBoundingClientRect();
+          return Math.max(practice.top - lesson.bottom, practice.left - lesson.right, lesson.left - practice.right);
+        });
+        check(studyActions >= 6, 'Study actions touch when they wrap or share a row');
+        if (viewport.width < 780) {
+          const widths = await page.locator('.nav button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().width));
+          check(Math.max(...widths) - Math.min(...widths) < 1, 'Mobile navigation targets are uneven');
+        }
       }
     }
     await page.evaluate(() => { document.documentElement.dir = 'ltr'; });
@@ -226,6 +236,52 @@ async (page, options = {}) => {
     await advance();
     check(await page.getByRole('button', {name: 'Back to Study', exact: true}).count() === 1, 'Single-word recall retry has no way back to Study');
     passed.push('one-word recall reveal, local draft, saved feedback resume, results and retry');
+
+    const longDeck = await recallPost('/api/authoring/decks', {requestId: unique + '-long-deck', title: 'LongLabel'.repeat(9),
+      termLang: 'ar', meaningLang: 'en', termDir: 'rtl', meaningDir: 'ltr'});
+    await recallPost(`/api/authoring/decks/${longDeck.deck.id}/words`, {requestId: unique + '-long-word', revision: longDeck.deck.revision,
+      words: [{term: 'كلمات'.repeat(13), meaning: 'UnbrokenMeaning'.repeat(7)}]});
+    const checkWidth = async (screen, selectors) => {
+      for (const width of [320, 390, 768, 1280]) {
+        await page.setViewportSize({width, height: 844});
+        for (const direction of ['ltr', 'rtl']) {
+          await page.evaluate(value => { document.documentElement.dir = value; }, direction);
+          check(await page.evaluate(selectors => document.documentElement.scrollWidth <= innerWidth
+            && selectors.every(selector => [...document.querySelectorAll(selector)].every(element => element.scrollWidth <= element.clientWidth + 1)), selectors), `${screen} overflows at ${width}/${direction}`);
+        }
+      }
+      await page.evaluate(() => { document.documentElement.dir = 'ltr'; });
+      await page.setViewportSize({width: 320, height: 568});
+    };
+    await page.reload(); await ready();
+    await page.locator('[data-screen=settings]').click(); await ready();
+    await checkWidth('Learning-set picker', ['.deck-options', '.deck-option']);
+    await page.locator(`[name="learning-set"][value="${longDeck.deck.id}"]`).check(); await ready();
+    await page.locator('[data-screen=study]').click(); await ready();
+    await checkWidth('Study', ['.hero-copy .eyebrow']);
+    await page.getByRole('button', {name: 'Start recall lesson', exact: true}).click(); await ready();
+    await checkWidth('Recall prompt', ['.quiz-progress', '.prompt h1', '.answers']);
+    const alignedWithPrompt = selector => page.locator(selector).evaluate(element => {
+      const {left, right} = document.querySelector('.quiz-card').getBoundingClientRect();
+      const {left: controlLeft, right: controlRight} = element.getBoundingClientRect();
+      return Math.abs(left - controlLeft) < 1 && Math.abs(right - controlRight) < 1;
+    });
+    check(await alignedWithPrompt('#recall-draft'), 'The mobile Recall draft does not align with the prompt edges');
+    await page.locator('#recall-draft').fill('كتابة'.repeat(50));
+    await page.getByRole('button', {name: 'Reveal answer'}).click();
+    await checkWidth('Revealed Recall', ['.answers', '.feedback', '.content-actions']);
+    check(await alignedWithPrompt('.feedback') && await alignedWithPrompt('.content-actions'), 'Mobile Recall feedback and grading do not align with the prompt edges');
+    const gradeButtons = await page.locator('[data-recall-grade]').evaluateAll(buttons => buttons.map(button => {
+      const {top, width} = button.getBoundingClientRect();
+      return {top, width};
+    }));
+    check(gradeButtons.length === 2 && Math.abs(gradeButtons[0].top - gradeButtons[1].top) < 1
+      && Math.abs(gradeButtons[0].width - gradeButtons[1].width) < 1, 'Mobile Recall grading buttons do not share a row evenly');
+    await page.getByRole('button', {name: 'Review again', exact: true}).click(); await ready();
+    await checkWidth('Graded Recall', ['.feedback']);
+    await advance();
+    await checkWidth('Recall results', ['.result-row']);
+    passed.push('long content stays within Study, Recall, results and Settings at four widths in LTR and RTL');
     check(errors.length === 0, `Browser errors: ${errors.join('; ')}`);
     return {passed, pageErrors: errors};
   } finally { await context.close(); }

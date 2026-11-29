@@ -9,7 +9,23 @@
 .global-notice{max-width:1080px;margin:10px auto;padding:10px 16px;border-radius:10px;background:#fff5df;color:#58420d;font-size:13px}.global-notice:not([data-active]){height:0;min-height:0;margin:0 auto;padding-block:0;overflow:hidden;border:0}
 .quiz-image-wrap{height:205px;background:#f1f3f9}
 .quiz-image{height:100%;background:transparent;mix-blend-mode:multiply}
-.question-count{float:inline-end}
+.quiz-progress p{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.quiz-title{min-width:0;overflow-wrap:anywhere}
+.study-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.study-actions .muted{flex-basis:100%;margin:0}
+.question-count{flex:none;white-space:nowrap}
+.answers{grid-template-columns:repeat(2,minmax(0,1fr))}
+.recall-answers>.content-form{grid-column:1/-1;margin-top:0}
+.recall-answers>.feedback,.recall-answers>.content-actions{margin-top:0}
+.recall-answers:empty{display:none}
+.prompt h1,.feedback>div,.result-row small,.hero-copy .eyebrow,.deck-option>span{overflow-wrap:anywhere}
+.feedback>div,.deck-option>span{min-width:0}
+.deck-options{grid-template-columns:minmax(0,1fr)}
+@media(max-width:779px){
+  .recall-answers{grid-template-columns:minmax(0,1fr)}
+  .recall-answers .content-actions>button{flex:1 1 0;min-width:0;padding-inline:12px;overflow-wrap:anywhere}
+  .nav button{flex:1;min-width:0;padding-inline:8px;text-align:center}
+}
 .answer-result{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
 .answer{position:relative;text-align:start}
 .answer-term{flex:1}
