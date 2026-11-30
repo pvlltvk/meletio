@@ -27,6 +27,75 @@ async (page, options = {}) => {
     await page.locator('#continue').waitFor(); await ready();
   };
   const advance = async () => { await page.locator('#continue').click(); await ready(); };
+  const checkWidths = async (screen, selectors, inspect = async () => {}) => {
+    const originalViewport = page.viewportSize();
+    const originalDirection = await page.evaluate(() => document.documentElement.dir);
+    for (const viewport of [{width: 320, height: 568}, {width: 390, height: 844}, {width: 768, height: 844}, {width: 1280, height: 900}]) {
+      await page.setViewportSize(viewport);
+      for (const direction of ['ltr', 'rtl']) {
+        await page.evaluate(value => { document.documentElement.dir = value; }, direction);
+        const label = `${screen} at ${viewport.width}/${direction}`;
+        const problems = await page.evaluate(selectors => [
+          ...(document.documentElement.scrollWidth > innerWidth ? ['page'] : []),
+          ...selectors.filter(selector => {
+            const elements = [...document.querySelectorAll(selector)];
+            return !elements.length || elements.some(element => element.scrollWidth > element.clientWidth + 1);
+          })
+        ], selectors);
+        check(!problems.length, `${label} has missing or overflowing elements: ${problems.join(', ')}`);
+        await inspect(viewport.width, label);
+      }
+    }
+    await page.evaluate(value => { document.documentElement.dir = value; }, originalDirection);
+    await page.setViewportSize(originalViewport);
+  };
+  const enlarged = async (selector, inspect) => {
+    const elements = page.locator(selector);
+    const fonts = await elements.evaluateAll(nodes => nodes.map(node => {
+      const style = node.getAttribute('style');
+      node.style.fontSize = `${parseFloat(getComputedStyle(node).fontSize) * 2}px`;
+      return style;
+    }));
+    try { await inspect(); }
+    finally {
+      await elements.evaluateAll((nodes, styles) => nodes.forEach((node, index) => {
+        if (styles[index] === null) node.removeAttribute('style');
+        else node.setAttribute('style', styles[index]);
+      }), fonts);
+    }
+  };
+  const textFits = async selector => page.locator(selector).evaluateAll(nodes => nodes.every(node => {
+    const bounds = node.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return node.scrollWidth <= node.clientWidth + 1 && [...range.getClientRects()]
+      .every(rect => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+  }));
+  const checkStudy = async (state, controls) => {
+    const found = await page.locator('.study-actions>button').evaluateAll(buttons => buttons.map(button =>
+      button.hasAttribute('data-resume') ? 'resume' : button.dataset.start));
+    check(JSON.stringify(found) === JSON.stringify(controls), `${state} Study has unexpected action controls: ${found.join(', ')}`);
+    await checkWidths(`${state} Study`, ['.hero-copy .eyebrow', '.hero-copy h2', '.study-actions', '.study-actions>button',
+      '.study-recall', '.study-recall>p', '.nav button'], async (width, label) => {
+      const spacing = await page.locator('.study-actions').evaluate(group => {
+        const actions = [...group.querySelectorAll('button')].map(button => button.getBoundingClientRect());
+        const recall = group.nextElementSibling.querySelector('p').getBoundingClientRect();
+        return {recall: recall.top - group.getBoundingClientRect().bottom,
+          actions: actions.slice(1).map((next, index) => {
+            const previous = actions[index];
+            return Math.max(next.top - previous.bottom, next.left - previous.right, previous.left - next.right);
+          })};
+      });
+      check(spacing.recall >= 6 && spacing.actions.every(gap => gap >= 5), `${label} has touching Study actions or Recall status`);
+      if (width < 780) {
+        const widths = await page.locator('.nav button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().width));
+        check(widths.length === 3 && Math.max(...widths) - Math.min(...widths) < 1, `${label} has unequal navigation targets`);
+      }
+      if (width === 320) await enlarged('.nav button', async () => {
+        check(await textFits('.nav button'), `${label} clips a navigation label at 200% text`);
+      });
+    });
+  };
   try {
     await page.goto(root);
     await page.locator('#account-form').waitFor();
@@ -34,26 +103,8 @@ async (page, options = {}) => {
     check(await page.locator('[data-start=lesson]').count() === 1, 'Study has no default short lesson action');
     check((await summary()).new === 10, 'Fresh learner does not have ten new Greek words');
     check(await page.locator('[data-start=all]').count() === 1, 'Optional full practice disappeared');
-    for (const viewport of [{width: 320, height: 568}, {width: 390, height: 844}, {width: 768, height: 844}, {width: 1280, height: 900}]) {
-      await page.setViewportSize(viewport);
-      for (const direction of ['ltr', 'rtl']) {
-        await page.evaluate(direction => { document.documentElement.dir = direction; }, direction);
-        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Lesson Study overflows at ${viewport.width}/${direction}`);
-        const studyActions = await page.evaluate(() => {
-          const lesson = document.querySelector('[data-start=lesson]').getBoundingClientRect();
-          const practice = document.querySelector('[data-start=all]').getBoundingClientRect();
-          return Math.max(practice.top - lesson.bottom, practice.left - lesson.right, lesson.left - practice.right);
-        });
-        check(studyActions >= 6, 'Study actions touch when they wrap or share a row');
-        if (viewport.width < 780) {
-          const widths = await page.locator('.nav button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().width));
-          check(Math.max(...widths) - Math.min(...widths) < 1, 'Mobile navigation targets are uneven');
-        }
-      }
-    }
-    await page.evaluate(() => { document.documentElement.dir = 'ltr'; });
-    await page.setViewportSize({width: 390, height: 844});
-    passed.push('Study offers automatic lessons and full practice with four-size/RTL layout');
+    await checkStudy('Fresh', ['lesson', 'all']);
+    passed.push('fresh Study actions and navigation fit four widths in LTR and RTL, including doubled navigation text');
 
     await page.locator('[data-start=lesson]').click(); await ready();
     check((await state()).attempt.mode === 'lesson' && (await state()).questions.length === 10, 'Lesson mode/count mismatch');
@@ -67,6 +118,7 @@ async (page, options = {}) => {
     check(await page.evaluate(() => document.activeElement.tagName === 'H1'), 'Study navigation lost heading focus');
     await page.reload(); await ready();
     check((await page.locator('[data-resume]').innerText()).includes('lesson'), 'Saved lesson resume is not identified');
+    await checkStudy('Active lesson', ['resume', 'lesson', 'all']);
     await page.locator('[data-resume]').click();
     check(JSON.stringify(await state()) === JSON.stringify(first), 'Lesson feedback/questions changed after reload');
     passed.push('first-answer review state and exact lesson feedback survive reload and resume');
@@ -104,7 +156,7 @@ async (page, options = {}) => {
     check(await page.locator('[data-start=lesson]').count() === 0, 'Lesson offered when no words are due/new');
     check((await page.locator('.hero').innerText()).includes('up to date'), 'No-due Study lacks honest review status');
     check(await page.getByText(/^Recall is up to date.*Next review:/).count() === 1, 'Recall hides its next due time on a multiple-choice set');
-    check(await page.locator('[data-start=all]').count() === 1, 'No-due Study lost optional practice');
+    await checkStudy('Up-to-date', ['all']);
     passed.push('lesson completion and missed-word retry preserve future dates and show no-due status');
 
     for (const selector of ['[data-start=all]', '[data-logout]', 'h1']) {
@@ -239,49 +291,93 @@ async (page, options = {}) => {
 
     const longDeck = await recallPost('/api/authoring/decks', {requestId: unique + '-long-deck', title: 'LongLabel'.repeat(9),
       termLang: 'ar', meaningLang: 'en', termDir: 'rtl', meaningDir: 'ltr'});
-    await recallPost(`/api/authoring/decks/${longDeck.deck.id}/words`, {requestId: unique + '-long-word', revision: longDeck.deck.revision,
-      words: [{term: 'كلمات'.repeat(13), meaning: 'UnbrokenMeaning'.repeat(7)}]});
-    const checkWidth = async (screen, selectors) => {
-      for (const width of [320, 390, 768, 1280]) {
-        await page.setViewportSize({width, height: 844});
-        for (const direction of ['ltr', 'rtl']) {
-          await page.evaluate(value => { document.documentElement.dir = value; }, direction);
-          check(await page.evaluate(selectors => document.documentElement.scrollWidth <= innerWidth
-            && selectors.every(selector => [...document.querySelectorAll(selector)].every(element => element.scrollWidth <= element.clientWidth + 1)), selectors), `${screen} overflows at ${width}/${direction}`);
-        }
-      }
-      await page.evaluate(() => { document.documentElement.dir = 'ltr'; });
-      await page.setViewportSize({width: 320, height: 568});
+    await recallPost(`/api/authoring/decks/${longDeck.deck.id}/words`, {requestId: unique + '-long-words', revision: longDeck.deck.revision,
+      words: Array.from({length: 4}, (_, index) => ({term: 'كلمات'.repeat(13) + (index + 1), meaning: 'UnbrokenMeaning'.repeat(7) + (index + 1)}))});
+    const checkColumns = async (selector, count, label) => {
+      const columns = await page.locator(selector).evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length);
+      check(columns === count, `${label} has ${columns} columns instead of ${count}`);
     };
+    const progressHasSeparator = () => page.locator('.quiz-progress p').evaluate(element =>
+      element.textContent === `${element.querySelector('.quiz-title').textContent} ${element.querySelector('.question-count').textContent}`);
     await page.reload(); await ready();
     await page.locator('[data-screen=settings]').click(); await ready();
-    await checkWidth('Learning-set picker', ['.deck-options', '.deck-option']);
+    await checkWidths('Learning-set picker', ['.deck-options', '.deck-option'], (_, label) => checkColumns('.deck-options', 1, label));
     await page.locator(`[name="learning-set"][value="${longDeck.deck.id}"]`).check(); await ready();
     await page.locator('[data-screen=study]').click(); await ready();
-    await checkWidth('Study', ['.hero-copy .eyebrow']);
+    await checkStudy('Long-label', ['lesson', 'all']);
+
+    await page.locator('[data-start=all]').click(); await ready();
+    check(await page.locator('.answer-term').count() === 4, 'Long-content question lacks four multiple-choice answers');
+    check(await progressHasSeparator(), 'Multiple-choice title and question count have no space between them');
+    const choiceSelectors = ['.quiz-progress', '.prompt h1', '.answers', '.answer', '.answer-term'];
+    const choiceGrid = (_, label) => checkColumns('.answers', 2, label);
+    await checkWidths('Multiple-choice prompt', choiceSelectors, choiceGrid);
+    await answer(false);
+    await checkWidths('Multiple-choice feedback', [...choiceSelectors, '.feedback', '.feedback>div'], choiceGrid);
+    await advance();
+    while ((await state()).attempt.status !== 'completed') { await answer(true); await advance(); }
+    await checkWidths('Multiple-choice results', ['.result-row', '.result-row>div', '.result-actions']);
+    passed.push('long multiple-choice prompts, feedback and results fit four widths in LTR and RTL');
+
+    await page.getByRole('button', {name: 'Back to Study', exact: true}).click(); await ready();
     await page.getByRole('button', {name: 'Start recall lesson', exact: true}).click(); await ready();
-    await checkWidth('Recall prompt', ['.quiz-progress', '.prompt h1', '.answers']);
+    check(await progressHasSeparator(), 'Recall title and question count have no space between them');
     const alignedWithPrompt = selector => page.locator(selector).evaluate(element => {
       const {left, right} = document.querySelector('.quiz-card').getBoundingClientRect();
       const {left: controlLeft, right: controlRight} = element.getBoundingClientRect();
       return Math.abs(left - controlLeft) < 1 && Math.abs(right - controlRight) < 1;
     });
-    check(await alignedWithPrompt('#recall-draft'), 'The mobile Recall draft does not align with the prompt edges');
+    await checkWidths('Recall prompt', ['.quiz-progress', '.prompt h1', '.answers'], async (width, label) => {
+      if (width <= 390) check(await alignedWithPrompt('#recall-draft'), `${label} draft does not align with the prompt edges`);
+    });
     await page.locator('#recall-draft').fill('كتابة'.repeat(50));
     await page.getByRole('button', {name: 'Reveal answer'}).click();
-    await checkWidth('Revealed Recall', ['.answers', '.feedback', '.content-actions']);
-    check(await alignedWithPrompt('.feedback') && await alignedWithPrompt('.content-actions'), 'Mobile Recall feedback and grading do not align with the prompt edges');
-    const gradeButtons = await page.locator('[data-recall-grade]').evaluateAll(buttons => buttons.map(button => {
-      const {top, width} = button.getBoundingClientRect();
-      return {top, width};
+    const gradeButtons = '[data-recall-grade]';
+    const gradesShareRow = () => page.locator(gradeButtons).evaluateAll(buttons => {
+      const [first, second] = buttons.map(button => button.getBoundingClientRect());
+      return buttons.length === 2 && Math.abs(first.top - second.top) < 1 && Math.abs(first.width - second.width) < 1;
+    });
+    const gradeWordsStayWhole = () => page.locator(gradeButtons).evaluateAll(buttons => buttons.every(button => {
+      const node = button.firstChild;
+      const range = document.createRange();
+      return [...node.textContent.matchAll(/\S+/g)].every(word => {
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        return range.getClientRects().length === 1;
+      });
     }));
-    check(gradeButtons.length === 2 && Math.abs(gradeButtons[0].top - gradeButtons[1].top) < 1
-      && Math.abs(gradeButtons[0].width - gradeButtons[1].width) < 1, 'Mobile Recall grading buttons do not share a row evenly');
+    await checkWidths('Revealed Recall', ['.answers', '.feedback', '.content-actions', gradeButtons], async (width, label) => {
+      if (width <= 390) {
+        check(await alignedWithPrompt('.feedback') && await alignedWithPrompt('.content-actions'),
+          `${label} feedback and grading do not align with the prompt edges`);
+        check(await gradesShareRow(), `${label} grading buttons do not share a row evenly`);
+        await enlarged(gradeButtons, async () => {
+          check(await gradesShareRow() && await textFits(gradeButtons) && await gradeWordsStayWhole(),
+            `${label} clips or splits a grading word at 200% text`);
+        });
+      }
+      if (width === 1280) {
+        const baseline = await page.locator('.answers').evaluate(grid => {
+          const bounds = grid.getBoundingClientRect();
+          const feedback = grid.querySelector('.feedback').getBoundingClientRect();
+          const actions = grid.querySelector('.content-actions').getBoundingClientRect();
+          const gap = Math.max(actions.left - feedback.right, feedback.left - actions.right);
+          return gap === 12 && Math.abs(feedback.width - actions.width) < 1
+            && feedback.top - bounds.top === 19 && actions.top - bounds.top === 20;
+        });
+        check(baseline, `${label} changed the original two-column reveal spacing`);
+      }
+    });
     await page.getByRole('button', {name: 'Review again', exact: true}).click(); await ready();
-    await checkWidth('Graded Recall', ['.feedback']);
+    await checkWidths('Graded Recall', ['.feedback', '.feedback>div']);
     await advance();
-    await checkWidth('Recall results', ['.result-row']);
-    passed.push('long content stays within Study, Recall, results and Settings at four widths in LTR and RTL');
+    while ((await state()).attempt.status !== 'completed') {
+      await page.getByRole('button', {name: 'Reveal answer'}).click();
+      await page.getByRole('button', {name: 'Got it', exact: true}).click(); await ready();
+      await advance();
+    }
+    await checkWidths('Recall results', ['.result-row', '.result-row>div', '.result-actions']);
+    passed.push('long Recall fits four widths, aligns both narrow directions and retains desktop reveal spacing');
     check(errors.length === 0, `Browser errors: ${errors.join('; ')}`);
     return {passed, pageErrors: errors};
   } finally { await context.close(); }
