@@ -300,8 +300,8 @@ export function createApplication(options: ApplicationOptions) {
         const match = /^\/api\/training\/([a-zA-Z0-9-]{1,128})(?:\/(answer|advance|retry|snapshot|answers))?$/.exec(path);
         if (!match) throw new ApiError(404, 'not_found', 'Endpoint not found.');
         if (method === 'GET' && !match[2]) json(response, 200, {attempt: training.owned(user.id, match[1], compact)});
-        else if (method === 'GET' && match[2] === 'snapshot') json(response, 200, {snapshot: training.snapshot(user.id, match[1])});
-        else if (method === 'GET' && match[2] === 'answers') json(response, 200, training.history(user.id, match[1], url.searchParams.get('cursor') ?? undefined));
+        else if (method === 'GET' && match[2] === 'snapshot') json(response, 200, {snapshot: training.snapshot(user.id, match[1], compact)});
+        else if (method === 'GET' && match[2] === 'answers') json(response, 200, training.history(user.id, match[1], url.searchParams.get('cursor') ?? undefined, compact));
         else if (method === 'POST' && ['answer', 'advance', 'retry'].includes(match[2])) json(response, 200, training.mutate(user.id, match[2], match[1], body, compact));
         else throw new ApiError(405, 'method_not_allowed', 'Method not allowed.');
       }

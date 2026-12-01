@@ -1,4 +1,4 @@
-const {AudioController, buildQuestions, normalizeSearch} = Learning;
+const {AudioController, buildQuestions, checkRecallAnswer, normalizeSearch} = Learning;
 const serverBacked = document.body.dataset.server === 'true';
 const data = serverBacked ? {uiLanguage: 'en', decks: []} : DATA;
 const app = document.querySelector('#app');
@@ -25,6 +25,9 @@ let position = 0;
 let selected = null;
 let lastSession = null;
 let review = null;
+let recallReview = null;
+let recallDraft = '';
+let recallRevealed = false;
 let reviewTimer;
 let reviewLoadedAt = 0;
 let searchQuery = '';
@@ -117,6 +120,8 @@ async function request(path, body, options = {}) {
 function clearPractice() {
   clearTimeout(reviewTimer);
   review = null;
+  recallReview = null;
+  clearRecallPrompt();
   attempt = null;
   attemptDeck = null;
   attemptSnapshotId = null;
@@ -179,6 +184,11 @@ function clearAccount() {
   announcer.replaceChildren();
 }
 
+function clearRecallPrompt() {
+  recallDraft = '';
+  recallRevealed = false;
+}
+
 async function useAttempt(value, current = generation) {
   let nextQuestions = questions;
   let nextAnswers;
@@ -188,7 +198,7 @@ async function useAttempt(value, current = generation) {
     nextQuestions = value.questions;
     nextAnswers = value.answers;
   } else if (attemptSnapshotId !== value.snapshotId || !attempt || attempt.id !== value.id) {
-    const {snapshot} = await request(`/api/training/${value.id}/snapshot`);
+    const {snapshot} = await request(`/api/training/${value.id}/snapshot?format=compact`);
     if (current !== generation) return;
     nextDeck = {...snapshot.deck, words: snapshot.words};
     const dictionary = new Map(snapshot.words.map(word => [word.id, word]));
@@ -196,7 +206,7 @@ async function useAttempt(value, current = generation) {
     nextAnswers = [];
     let cursor;
     while (nextAnswers.length < value.answerCount) {
-      const result = await request(`/api/training/${value.id}/answers${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+      const result = await request(`/api/training/${value.id}/answers?format=compact${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
       if (current !== generation) return;
       nextAnswers.push(...result.answers.slice(0, value.answerCount - nextAnswers.length).map(answer => ({word: dictionary.get(answer.wordId), optionId: answer.optionId, correct: answer.correct})));
       cursor = result.nextCursor;
@@ -222,13 +232,15 @@ async function useAttempt(value, current = generation) {
   }
   if (current !== generation) return;
   const withLanguages = word => ({...word, termLang: word.termLang || nextDeck.termLang, meaningLang: word.meaningLang || nextDeck.meaningLang});
+  const accepted = value.exercise === 'recall' && value.lastAnswer?.position === value.position ? value.lastAnswer.grade : value.selected;
+  if (attempt?.id !== value.id || position !== value.position || accepted !== null) clearRecallPrompt();
   attempt = value;
   attemptDeck = nextDeck;
   attemptSnapshotId = value.snapshotId || null;
   if (nextQuestions !== questions) questions = nextQuestions.map(question => ({word: withLanguages(question.word), options: question.options.map(withLanguages)}));
   answers = nextAnswers.map(answer => ({...answer, word: withLanguages(answer.word)}));
   position = value.position;
-  selected = value.selected;
+  selected = accepted;
 }
 
 async function refreshCatalog(current = generation) {
@@ -481,6 +493,7 @@ async function loadPractice(nextScreen = 'study') {
     if (current !== generation) return;
     lastSession = result.latestResult;
     review = result.review;
+    recallReview = result.recallReview;
     reviewLoadedAt = performance.now();
     rememberLearningSet(deck.id);
     deckLoaded = true;
@@ -587,7 +600,7 @@ async function runOperation(operation) {
     if (current === generation) {
       busy = false;
       render();
-      if (!failedOperation && screen === 'practice') focusElement(document.querySelector(selected === null ? '[data-answer]' : '#continue'));
+      if (!failedOperation && screen === 'practice') focusElement(document.querySelector(selected === null ? attempt?.exercise === 'recall' ? '#recall-draft' : '[data-answer]' : '#continue'));
       else if (!failedOperation) focusHeading();
     } else if (!user) render();
   }
@@ -599,8 +612,12 @@ function saveTraining(path, body, accept) {
 
 function afterAnswer() {
   const word = questions[position].word;
-  const option = questions[position].options.find(item => String(item.id) === selected) || word;
-  announceAnswer(selected === String(word.id), option, word);
+  if (attempt?.exercise === 'recall') {
+    announce(answers[position].correct ? 'Marked as recalled.' : 'Marked for review.');
+  } else {
+    const option = questions[position].options.find(item => String(item.id) === selected) || word;
+    announceAnswer(selected === String(word.id), option, word);
+  }
   if (autoPronounce && word.audio) audio.play(word.audio, {automatic: true, wordId: word.id}).then(played => { if (played) clearNotice(); });
 }
 
@@ -739,7 +756,7 @@ function meaningMarkup(word) {
 }
 
 function chrome(content, active = 'study') {
-  return `<div class="shell"><header class="topbar"><div class="brand"><span class="brandmark" aria-hidden="true">M</span>Meletio</div>${serverBacked ? `<button class="text-button account-logout" data-logout="true">Log out</button>` : '<span class="avatar" role="img" aria-label="Preview profile">Y</span>'}</header><div class="layout"><nav class="nav" aria-label="Main navigation">${[['study','book','Study'],['vocabulary','grid','Vocabulary'],['settings','settings','Settings']].map(([id, symbol, label]) => `<button data-screen="${id}" class="${active === id ? 'active' : ''}" ${active === id ? 'aria-current="page"' : ''}>${icon(symbol)}${label}</button>`).join('')}</nav><main>${content}</main></div></div>`;
+  return `<div class="shell"><header class="topbar"><div class="brand"><span class="brandmark" aria-hidden="true">M</span>Meletio</div>${serverBacked ? `<button class="text-button account-logout" data-logout="true">Log out</button>` : '<span class="avatar" role="img" aria-label="Preview profile">Y</span>'}</header><div class="layout"><nav class="nav" aria-label="Main navigation">${[['study','book','Study'],['vocabulary','grid','Vocabulary'],['settings','settings','Settings']].map(([id, symbol, label]) => `<button data-screen="${id}" class="${active === id ? 'active' : ''}" ${active === id ? 'aria-current="page"' : ''}>${icon(symbol)}<span class="nav-label">${label}</span></button>`).join('')}</nav><main>${content}</main></div></div>`;
 }
 
 function wordCard(word) {
@@ -749,6 +766,11 @@ function wordCard(word) {
 function canPractice() {
   try { return buildQuestions(terms()).length > 0; }
   catch { return false; }
+}
+
+function practiceLabel(value) {
+  if (value?.exercise === 'recall') return value.mode === 'lesson' ? 'recall lesson' : 'recall practice';
+  return value?.mode === 'lesson' ? 'lesson' : 'practice';
 }
 
 function study() {
@@ -763,16 +785,23 @@ function study() {
   let description = `${terms().length} words · Multiple choice`;
   if (serverBacked && review) {
     const available = review.due + review.new > 0;
-    description = `${review.due} due for review · ${review.new} new words · Up to ${review.lessonSize} per lesson`;
+    description = `${recallReview ? 'Multiple choice · ' : ''}${review.due} due for review · ${review.new} new words · Up to ${review.lessonSize} per lesson`;
     const next = review.nextDue === null ? '' : ` Next review: ${new Date(review.nextDue).toLocaleString()}.`;
     startAction = active
-      ? `<button class="primary" data-resume="true">Resume ${attempt?.mode === 'lesson' ? 'lesson' : 'practice'} ${icon('arrow')}</button>${available ? '<button class="text-button" data-start="lesson">Start a fresh lesson</button>' : ''}`
-      : available ? `<button class="primary" data-start="lesson">Start lesson ${icon('arrow')}</button>`
-        : `<p class="muted">${practicable ? `Your review is up to date.${escapeHtml(next)}` : 'Add four distinct words with different meanings to start a quiz.'}</p>`;
+      ? `<button class="primary" data-resume="true">Resume ${practiceLabel(attempt)} ${icon('arrow')}</button>${available ? '<button class="text-button" data-start="lesson">Start a fresh multiple-choice lesson</button>' : ''}`
+      : available ? `<button class="primary" data-start="lesson">Start multiple-choice lesson ${icon('arrow')}</button>`
+        : `<p class="muted">${practicable ? `Multiple-choice reviews are up to date.${escapeHtml(next)}` : 'Multiple choice needs four distinct words with different meanings.'}</p>`;
     if (practicable) startAction += '<button class="text-button" data-start="all">Practice all words</button>';
   }
   if (serverBacked && deck.authored && !practicable) startAction += '<button class="secondary" data-add-word="true">Add word</button>';
-  app.innerHTML = chrome(`<section class="intro"><h1>Study</h1></section><section class="hero"><div class="hero-copy"><p class="eyebrow">${escapeHtml(deck.title)}</p><h2>Practice your vocabulary</h2><p>${description}</p><div class="content-actions">${startAction}</div></div></section>${lastSession ? `<p class="footnote">Last ${lastSession.mode === 'lesson' ? 'lesson' : 'practice'}: ${lastSession.correct} of ${lastSession.total} correct.${serverBacked ? ' <button class="text-button" data-results="true">View results</button>' : ''}</p>` : ''}${terms().length ? `<section><div class="section-title"><h2>Vocabulary</h2><button class="text-button" data-screen="vocabulary">View vocabulary <span aria-hidden="true">→</span></button></div><div class="preview-grid">${terms().slice(0,3).map(wordCard).join('')}</div></section>` : ''}`, 'study');
+  startAction = `<div class="study-actions">${startAction}</div>`;
+  if (serverBacked && review && recallReview && recallReview.due + recallReview.new > 0) {
+    startAction += `<div class="study-recall"><p class="muted">Recall · ${recallReview.due} due · ${recallReview.new} new</p><button class="secondary" data-start="recall">${active ? 'Start a fresh recall lesson' : 'Start recall lesson'}</button></div>`;
+  } else if (serverBacked && review && recallReview) {
+    const nextRecall = recallReview.nextDue === null ? '' : ` Next review: ${new Date(recallReview.nextDue).toLocaleString()}.`;
+    startAction += `<div class="study-recall"><p class="muted">${terms().length ? `Recall is up to date.${escapeHtml(nextRecall)}` : 'Add a word to start a recall lesson.'}</p></div>`;
+  }
+  app.innerHTML = chrome(`<section class="intro"><h1>Study</h1></section><section class="hero"><div class="hero-copy"><p class="eyebrow">${escapeHtml(deck.title)}</p><h2>Practice your vocabulary</h2><p>${description}</p>${startAction}</div></section>${lastSession ? `<p class="footnote">Last ${practiceLabel(lastSession)}: ${lastSession.correct} of ${lastSession.total} correct.${serverBacked ? ' <button class="text-button" data-results="true">View results</button>' : ''}</p>` : ''}${terms().length ? `<section><div class="section-title"><h2>Vocabulary</h2><button class="text-button" data-screen="vocabulary">View vocabulary <span aria-hidden="true">→</span></button></div><div class="preview-grid">${terms().slice(0,3).map(wordCard).join('')}</div></section>` : ''}`, 'study');
 }
 
 function emptyLearningSets(active) {
@@ -912,6 +941,7 @@ async function saveAuthoredContent(form) {
     deck = content.deck;
     if (!decks.some(item => item.id === deck.id)) decks.push({...deck, words: undefined, wordCount: deck.words.length});
     review = training.review;
+    recallReview = training.recallReview;
     reviewLoadedAt = performance.now();
     lastSession = training.latestResult;
     rememberLearningSet(deck.id);
@@ -1041,7 +1071,7 @@ async function mutateContent(action, values = {}) {
   }
 }
 
-function startPractice({resume = false, onlyMissed = false, lesson = false} = {}) {
+function startPractice({resume = false, onlyMissed = false, lesson = false, recall = false} = {}) {
   stopAudio();
   if (!deck) return;
   if (serverBacked) {
@@ -1052,7 +1082,7 @@ function startPractice({resume = false, onlyMissed = false, lesson = false} = {}
       focusHeading();
     } else {
       const path = onlyMissed ? `/api/training/${attempt.id}/retry` : '/api/training';
-      saveTraining(path, onlyMissed ? {} : {deckId: deck.id, ...(lesson ? {mode: 'lesson'} : {})}, async result => {
+      saveTraining(path, onlyMissed ? {} : {deckId: deck.id, ...(lesson ? {mode: 'lesson'} : {}), ...(recall ? {exercise: 'recall'} : {})}, async result => {
         await useAttempt(result.attempt);
         screen = 'practice';
       });
@@ -1079,15 +1109,26 @@ function startPractice({resume = false, onlyMissed = false, lesson = false} = {}
   focusHeading();
 }
 
+function recallControls(word) {
+  if (recallRevealed) {
+    const match = checkRecallAnswer(recallDraft, word.term, word.termLang);
+    const tone = match === null ? ' recall-reveal' : match ? '' : ' wrong';
+    const checked = match === null ? '' : `<div data-recall-draft-display><small id="recall-match">${match ? 'Matches the expected answer.' : 'Incorrect.'}</small><small>Your answer: <bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}">${escapeHtml(recallDraft)}</bdi></small></div>`;
+    return `<section class="feedback${tone}"><div><strong id="recall-answer" tabindex="-1"${match === null ? '' : ' aria-describedby="recall-match"'}>${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small>${checked}</div>${listenButton(word)}</section><div class="content-actions"><button class="primary" data-recall-grade="got_it">Got it</button><button class="secondary" data-recall-grade="review_again">Review again</button></div>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}`;
+  }
+  return `<div class="content-form"><label for="recall-draft">Your answer (optional)</label><input id="recall-draft" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}" autocomplete="off" maxlength="256" value="${escapeHtml(recallDraft)}"><button class="primary wide" data-recall-reveal="true">Reveal answer</button></div>`;
+}
+
 function practice() {
   const deck = exerciseDeck();
   const question = questions[position];
   if (!question) { screen = 'results'; results(); return; }
   const {word, options} = question;
   const answered = selected !== null;
-  const correct = selected === word.id;
+  const recall = attempt?.exercise === 'recall';
+  const correct = recall ? answers[position]?.correct : selected === word.id;
   const speak = listenButton(word);
-  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="study" aria-label="Leave practice">${icon('close')}</button><div class="quiz-progress"><p>${escapeHtml(deck.title)} <span class="question-count">${position + 1} / ${questions.length}</span></p><div class="track" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${questions.length}" aria-valuenow="${answers.length}"><span style="width:${answers.length / questions.length * 100}%"></span></div></div></div><div class="quiz-kicker"><p class="eyebrow">Choose the ${escapeHtml(langName(deck.termLang))} word</p><span class="muted quiz-mode">Multiple choice</span></div><section class="quiz-card">${word.image ? `<div class="quiz-image-wrap"><img class="quiz-image" src="${escapeHtml(word.image)}" alt="" aria-hidden="true"></div>` : ''}<div class="prompt"><p>How do you say this in ${escapeHtml(langName(deck.termLang))}?</p><h1 id="question">${meaningMarkup(word)}</h1></div></section><div class="answers" role="group" aria-labelledby="question">${options.map((option,index) => {
+  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="study" aria-label="Leave practice">${icon('close')}</button><div class="quiz-progress"><p><span class="quiz-title">${escapeHtml(deck.title)}</span> <span class="question-count">${position + 1} / ${questions.length}</span></p><div class="track" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${questions.length}" aria-valuenow="${answers.length}"><span style="width:${answers.length / questions.length * 100}%"></span></div></div></div><div class="quiz-kicker"><p class="eyebrow">${recall ? 'Recall' : 'Choose'} the ${escapeHtml(langName(deck.termLang))} word</p><span class="muted quiz-mode">${recall ? 'Recall' : 'Multiple choice'}</span></div><section class="quiz-card">${word.image ? `<div class="quiz-image-wrap"><img class="quiz-image" src="${escapeHtml(word.image)}" alt="" aria-hidden="true"></div>` : ''}<div class="prompt"><p>How do you say this in ${escapeHtml(langName(deck.termLang))}?</p><h1 id="question">${meaningMarkup(word)}</h1></div></section><div class="answers${recall ? ' recall-answers' : ''}" role="group" aria-labelledby="question">${recall ? answered ? '' : recallControls(word) : options.map((option,index) => {
     const isCorrect = answered && option.id === word.id;
     const isSelected = answered && option.id === selected;
     const result = isCorrect ? 'Correct answer' : isSelected ? 'Your answer' : '';
@@ -1099,12 +1140,13 @@ function results() {
   const correct = answers.filter(answer => answer.correct).length;
   const missed = answers.filter(answer => !answer.correct);
   const lesson = serverBacked && attempt.mode === 'lesson';
-  lastSession = serverBacked ? {id: attempt.id, deckId: attempt.deckId, correct, total: answers.length, completedAt: attempt.completedAt, ...(lesson ? {mode: 'lesson'} : {})} : {correct, total: answers.length};
+  const recall = attempt?.exercise === 'recall';
+  lastSession = serverBacked ? {id: attempt.id, deckId: attempt.deckId, correct, total: answers.length, completedAt: attempt.completedAt, ...(lesson ? {mode: 'lesson'} : {}), ...(recall ? {exercise: 'recall'} : {})} : {correct, total: answers.length};
   const rows = missed.map(({word}) => {
     const listen = listenButton(word);
     return `<div class="result-row">${word.image ? `<img src="${escapeHtml(word.image)}" alt="">` : ''}<div><strong>${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small></div>${listen}</div>`;
   }).join('');
-  app.innerHTML = `<main class="quiz-shell result"><div class="result-icon ${missed.length ? 'review' : ''}">${icon(missed.length ? 'book' : 'check')}</div><h1>${lesson ? 'Lesson' : 'Practice'} complete</h1><p>${missed.length ? 'Review the words you missed.' : 'All words correct.'}</p>${lesson ? '<p class="footnote">Your answers are saved. Extra practice keeps review dates.</p>' : ''}<section class="score-panel" aria-label="Session results"><div><strong>${correct}<span class="score-total"> / ${answers.length}</span></strong><span>Correct answers</span></div><div><strong>${missed.length}</strong><span>Words to revisit</span></div></section><div class="result-actions">${missed.length ? '<button class="primary wide" data-start="mistakes">Practice missed words</button>' : lesson ? '<button class="primary wide" data-screen="study">Back to Study</button>' : '<button class="primary wide" data-start="all">Practice again</button>'}${lesson && !missed.length ? '' : '<button class="secondary wide" data-screen="study">Back to Study</button>'}</div>${missed.length ? `<section class="result-list"><div class="section-title"><h2>Another look</h2></div>${rows}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p></section>` : ''}</main>`;
+  app.innerHTML = `<main class="quiz-shell result"><div class="result-icon ${missed.length ? 'review' : ''}">${icon(missed.length ? 'book' : 'check')}</div><h1>${lesson ? 'Lesson' : 'Practice'} complete</h1><p>${missed.length ? 'Review the words you missed.' : 'All words correct.'}</p>${lesson ? '<p class="footnote">Your answers are saved. Extra practice keeps review dates.</p>' : ''}<section class="score-panel" aria-label="Session results"><div><strong>${correct}<span class="score-total"> / ${answers.length}</span></strong><span>Correct answers</span></div><div><strong>${missed.length}</strong><span>Words to revisit</span></div></section><div class="result-actions">${missed.length ? '<button class="primary wide" data-start="mistakes">Practice missed words</button>' : lesson || recall ? '<button class="primary wide" data-screen="study">Back to Study</button>' : '<button class="primary wide" data-start="all">Practice again</button>'}${(lesson || recall) && !missed.length ? '' : '<button class="secondary wide" data-screen="study">Back to Study</button>'}</div>${missed.length ? `<section class="result-list"><div class="section-title"><h2>Another look</h2></div>${rows}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p></section>` : ''}</main>`;
 }
 
 function defaultMapping(fields) {
@@ -1423,13 +1465,15 @@ function render() {
   else if (screen === 'settings') settings();
   updateControls();
   prepareVisibleAudio();
-  if (serverBacked && user && screen === 'study' && !authoringEditor && !busy && !failedOperation && !document.hidden && review && review.nextDue !== null && review.nextDue > review.asOf) {
-    reviewTimer = setTimeout(() => { if (!authoringEditor && !busy && !failedOperation && screen === 'study') refreshStudy(); }, Math.min(Math.max(1000, review.nextDue - review.asOf - (performance.now() - reviewLoadedAt)), 2147483647));
+  const futureReview = [review, recallReview].filter(value => value && value.nextDue > value.asOf).sort((a, b) => a.nextDue - b.nextDue)[0];
+  if (serverBacked && user && screen === 'study' && !authoringEditor && !busy && !failedOperation && !document.hidden && futureReview) {
+    reviewTimer = setTimeout(() => { if (!authoringEditor && !busy && !failedOperation && screen === 'study') refreshStudy(); }, Math.min(Math.max(1000, futureReview.nextDue - futureReview.asOf - (performance.now() - reviewLoadedAt)), 2147483647));
   }
 }
 
 let selectedWord;
 app.addEventListener('input', event => {
+  if (event.target.id === 'recall-draft') recallDraft = event.target.value;
   if (event.target.closest('#create-set-form,#add-word-form')) { readAuthoringDraft(event.target.form); return; }
   if (event.target.closest('#word-edit-form') && editDraft) { editDraft = {term: app.querySelector('[name=term]').value, meaning: app.querySelector('[name=meaning]').value}; }
   if (event.target.closest('#deck-rename-form')) renameDraft = event.target.value;
@@ -1632,7 +1676,8 @@ app.addEventListener('click', event => {
       focusHeading();
     }
   } else if (button.dataset.start) {
-    startPractice({onlyMissed: button.dataset.start === 'mistakes', lesson: button.dataset.start === 'lesson'});
+    const recall = button.dataset.start === 'recall';
+    startPractice({onlyMissed: button.dataset.start === 'mistakes', lesson: recall || button.dataset.start === 'lesson', recall});
   } else if (button.dataset.resume) {
     startPractice({resume: true});
   } else if (button.dataset.word) {
@@ -1646,6 +1691,15 @@ app.addEventListener('click', event => {
     screen = 'detail';
     render();
     focusHeading();
+  } else if (button.dataset.recallReveal && attempt?.exercise === 'recall' && selected === null) {
+    recallRevealed = true;
+    render();
+    focusElement(app.querySelector('#recall-answer'));
+  } else if (button.dataset.recallGrade && recallRevealed && attempt?.exercise === 'recall' && selected === null) {
+    saveTraining(`/api/training/${attempt.id}/answer`, {position, grade: button.dataset.recallGrade, revision: attempt.revision}, async result => {
+      await useAttempt(result.attempt);
+      afterAnswer();
+    });
   } else if (button.dataset.answer && selected === null) {
     if (serverBacked) {
       saveTraining(`/api/training/${attempt.id}/answer`, {position, optionId: button.dataset.answer, revision: attempt.revision}, async result => {
@@ -1748,6 +1802,10 @@ window.addEventListener('pagehide', () => {
   stopAudio();
   clearPasswordForm();
   clearTokenControls();
+  clearRecallPrompt();
+  const recallInput = app.querySelector('#recall-draft');
+  if (recallInput) recallInput.value = '';
+  app.querySelector('[data-recall-draft-display]')?.remove();
   const loginPassword = app.querySelector('#account-password');
   if (loginPassword) loginPassword.value = '';
 });
@@ -1756,6 +1814,7 @@ window.addEventListener('pageshow', event => {
     authoringEditor = null;
     clearPasswordForm();
     clearTokenControls();
+    clearRecallPrompt();
     if (serverBacked && user && screen === 'study' && !busy && !failedOperation) refreshStudy();
     else render();
   }
