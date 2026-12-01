@@ -7,7 +7,7 @@ const notice = document.querySelector('#notice');
 const iconPaths = {
   book: '<path d="M4 4h6a3 3 0 0 1 3 3v14a4 4 0 0 0-4-3H4z"/><path d="M13 7a3 3 0 0 1 3-3h5v14h-4a4 4 0 0 0-4 3"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-  settings: '<circle cx="12" cy="12" r="4"/><path d="m10 3 4 0 1 3 3 1 3 3-2 3-1 4-4 1-3 3-3-2-4-1-1-4-2-3 2-3 4-1z"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M10.84 4.69L11.02 2.45L12.98 2.45L13.16 4.69L16.35 6.01L18.06 4.56L19.44 5.94L17.99 7.65L19.31 10.84L21.55 11.02L21.55 12.98L19.31 13.16L17.99 16.35L19.44 18.06L18.06 19.44L16.35 17.99L13.16 19.31L12.98 21.55L11.02 21.55L10.84 19.31L7.65 17.99L5.94 19.44L4.56 18.06L6.01 16.35L4.69 13.16L2.45 12.98L2.45 11.02L4.69 10.84L6.01 7.65L4.56 5.94L5.94 4.56L7.65 6.01Z"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   sound: '<path d="m11 5-6 4H2v6h3l6 4zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
@@ -35,6 +35,7 @@ let user = null;
 let attempt = null;
 let accountLoaded = !serverBacked;
 let deckLoaded = !serverBacked;
+let deckShown = false;
 let busy = false;
 let generation = 0;
 let failedOperation = null;
@@ -166,6 +167,7 @@ function clearAccount() {
   deck = decks[0];
   screen = 'study';
   deckLoaded = false;
+  deckShown = false;
   accountLoaded = true;
   failedOperation = null;
   busy = false;
@@ -241,8 +243,12 @@ function exerciseDeck() {
   return serverBacked && (screen === 'practice' || screen === 'results') && attemptDeck ? attemptDeck : deck;
 }
 
+function deckPending() {
+  return !deckLoaded && Boolean(loadError || !deckShown || (screen !== 'settings' && deck && !deck.words));
+}
+
 function accountView() {
-  if (!accountLoaded || (user && !deckLoaded)) {
+  if (!accountLoaded || (user && deckPending())) {
     app.innerHTML = `<main class="account-shell"><h1>${loadError ? 'Could not load your practice.' : 'Loading your learning space…'}</h1>${loadError ? `<p role="alert">${escapeHtml(loadError)}</p><button class="primary" data-reload="true">Try again</button>` : '<p role="status">One moment.</p>'}</main>`;
     return;
   }
@@ -400,16 +406,17 @@ async function savePassword(form) {
 function updateControls() {
   if (!serverBacked) return;
   app.querySelector('[data-save-status]')?.remove();
-  if (user && deckLoaded && (busy || failedOperation)) {
+  if (user && !deckPending() && (busy || failedOperation)) {
     const panel = document.createElement('section');
-    panel.className = 'save-status';
+    panel.className = deckLoaded ? 'save-status' : 'save-status visually-hidden';
     panel.dataset.saveStatus = 'true';
     panel.setAttribute('role', failedOperation ? 'alert' : 'status');
     panel.innerHTML = failedOperation
       ? `<p>${escapeHtml(failedOperation.error)}</p>${failedOperation.conflict ? '<button class="secondary" data-reload="true">Reload saved practice</button>' : '<button class="secondary" data-retry="true">Try again</button>'}`
-      : '<p>Saving…</p>';
+      : `<p>${deckLoaded ? 'Saving…' : 'Loading…'}</p>`;
     app.prepend(panel);
   }
+  app.classList.toggle('busy', Boolean(busy || importBusy || authoringEditor?.busy));
   app.querySelectorAll('button, input, select').forEach(control => {
     control.disabled = Boolean(busy || failedOperation || importBusy || authoringEditor?.busy) && !(importBusy && control.id === 'import-file') && !control.hasAttribute('data-retry') && !control.hasAttribute('data-reload') && !(importBusy && (control.hasAttribute('data-import-cancel') || control.hasAttribute('data-import-recover'))) && !(authoringEditor?.busy && (control.hasAttribute('data-authoring-cancel') || control.hasAttribute('data-authoring-discard') || control.hasAttribute('data-authoring-keep') || control.hasAttribute('data-logout')));
   });
@@ -486,6 +493,7 @@ async function loadPractice(nextScreen = 'study') {
   } finally {
     if (current === generation) {
       busy = false;
+      deckShown ||= deckLoaded;
       render();
     } else if (!user) render();
   }
@@ -501,7 +509,7 @@ async function initializeAccount() {
   try {
     const result = await request('/api/auth/me');
     if (current !== generation) return;
-    if (user?.id !== result.user.id) deck = undefined;
+    if (user?.id !== result.user.id) { deck = undefined; deckShown = false; }
     user = result.user;
     accountLoaded = true;
     await loadPractice();
@@ -523,7 +531,7 @@ async function initializeAccount() {
 async function refreshStudy(focus = false) {
   const focused = document.activeElement;
   const heading = app.contains(focused) && focused.tagName === 'H1';
-  const attribute = app.contains(focused) ? ['data-start', 'data-resume', 'data-screen', 'data-results', 'data-word', 'data-logout'].find(name => focused.hasAttribute(name)) : null;
+  const attribute = app.contains(focused) ? ['data-start', 'data-resume', 'data-screen', 'data-results', 'data-word', 'data-add-word', 'data-logout'].find(name => focused.hasAttribute(name)) : null;
   const value = attribute ? focused.getAttribute(attribute) : null;
   const current = generation + 1;
   await loadPractice();
@@ -650,7 +658,7 @@ function updateAudioControls() {
 }
 
 function listenButton(word) {
-  return word.audio ? `<button class="audio-button" data-audio="${escapeHtml(word.id)}" data-audio-term="${escapeHtml(word.term)}" data-source="${escapeHtml(word.audio)}" aria-label="Listen to ${escapeHtml(word.term)}" aria-busy="false" aria-pressed="false"><span data-audio-icon aria-hidden="true">${icon('sound')}</span><span data-audio-label>Listen</span></button>` : '<span class="muted no-audio">No recording</span>';
+  return word.audio ? `<button class="audio-button" data-audio="${escapeHtml(word.id)}" data-audio-term="${escapeHtml(word.term)}" data-source="${escapeHtml(word.audio)}" aria-label="Listen to ${escapeHtml(word.term)}" aria-busy="false" aria-pressed="false"><span data-audio-icon aria-hidden="true">${icon('sound')}</span><span data-audio-label>Listen</span></button>` : '';
 }
 
 function prepareVisibleAudio() {
@@ -746,9 +754,10 @@ function canPractice() {
 function study() {
   if (!deck) { emptyLearningSets('study'); return; }
   const active = questions.length > 0 && position < questions.length;
+  const practicable = canPractice();
   let startAction = active
-    ? `<button class="primary" data-resume="true">Resume practice ${icon('arrow')}</button><button class="text-button restart" data-start="all">Start a fresh session</button>`
-    : canPractice()
+    ? `<button class="primary" data-resume="true">Resume practice ${icon('arrow')}</button><button class="text-button" data-start="all">Start a fresh session</button>`
+    : practicable
       ? `<button class="primary" data-start="all">Start practice ${icon('arrow')}</button>`
       : '<p class="muted">Add four distinct words with different meanings to start a quiz.</p>';
   let description = `${terms().length} words · Multiple choice`;
@@ -757,16 +766,17 @@ function study() {
     description = `${review.due} due for review · ${review.new} new words · Up to ${review.lessonSize} per lesson`;
     const next = review.nextDue === null ? '' : ` Next review: ${new Date(review.nextDue).toLocaleString()}.`;
     startAction = active
-      ? `<button class="primary" data-resume="true">Resume ${attempt?.mode === 'lesson' ? 'lesson' : 'practice'} ${icon('arrow')}</button>${available ? '<button class="text-button restart" data-start="lesson">Start a fresh lesson</button>' : ''}`
+      ? `<button class="primary" data-resume="true">Resume ${attempt?.mode === 'lesson' ? 'lesson' : 'practice'} ${icon('arrow')}</button>${available ? '<button class="text-button" data-start="lesson">Start a fresh lesson</button>' : ''}`
       : available ? `<button class="primary" data-start="lesson">Start lesson ${icon('arrow')}</button>`
-        : `<p class="muted">${canPractice() ? `Your review is up to date.${escapeHtml(next)}` : 'Add four distinct words with different meanings to start a quiz.'}</p>`;
-    if (canPractice()) startAction += '<button class="text-button" data-start="all">Practice all words</button>';
+        : `<p class="muted">${practicable ? `Your review is up to date.${escapeHtml(next)}` : 'Add four distinct words with different meanings to start a quiz.'}</p>`;
+    if (practicable) startAction += '<button class="text-button" data-start="all">Practice all words</button>';
   }
-  app.innerHTML = chrome(`<section class="intro"><h1>Study</h1></section><section class="hero"><div class="hero-copy"><p class="eyebrow">${escapeHtml(deck.title)}</p><h2>Practice your vocabulary</h2><p>${description}</p>${startAction}</div></section>${lastSession ? `<p class="footnote">Last ${lastSession.mode === 'lesson' ? 'lesson' : 'practice'}: ${lastSession.correct} of ${lastSession.total} correct.${serverBacked ? ' <button class="text-button" data-results="true">View results</button>' : ''}</p>` : ''}<section><div class="section-title"><h2>Vocabulary</h2><button class="text-button" data-screen="vocabulary">View vocabulary →</button></div><div class="preview-grid">${terms().slice(0,3).map(wordCard).join('')}</div></section>`, 'study');
+  if (serverBacked && deck.authored && !practicable) startAction += '<button class="secondary" data-add-word="true">Add word</button>';
+  app.innerHTML = chrome(`<section class="intro"><h1>Study</h1></section><section class="hero"><div class="hero-copy"><p class="eyebrow">${escapeHtml(deck.title)}</p><h2>Practice your vocabulary</h2><p>${description}</p><div class="content-actions">${startAction}</div></div></section>${lastSession ? `<p class="footnote">Last ${lastSession.mode === 'lesson' ? 'lesson' : 'practice'}: ${lastSession.correct} of ${lastSession.total} correct.${serverBacked ? ' <button class="text-button" data-results="true">View results</button>' : ''}</p>` : ''}${terms().length ? `<section><div class="section-title"><h2>Vocabulary</h2><button class="text-button" data-screen="vocabulary">View vocabulary <span aria-hidden="true">→</span></button></div><div class="preview-grid">${terms().slice(0,3).map(wordCard).join('')}</div></section>` : ''}`, 'study');
 }
 
 function emptyLearningSets(active) {
-  app.innerHTML = chrome(`<section class="intro"><h1>${active === 'vocabulary' ? 'Vocabulary' : 'Study'}</h1></section><section class="hero"><div class="hero-copy"><h2>No learning sets yet</h2><p>${serverBacked ? 'Create a learning set or import an Anki file to add your vocabulary.' : 'Import an Anki file to add your vocabulary.'}</p>${serverBacked ? '<button class="primary" data-create-set="true">Create learning set</button>' : ''}<button class="${serverBacked ? 'text-button' : 'primary'}" data-screen="settings">Import vocabulary ${icon('arrow')}</button></div></section>`, active);
+  app.innerHTML = chrome(`<section class="intro"><h1>${active === 'vocabulary' ? 'Vocabulary' : 'Study'}</h1></section><section class="hero"><div class="hero-copy"><h2>No learning sets yet</h2><p>${serverBacked ? 'Create a learning set or import an Anki file to add your vocabulary.' : 'Import an Anki file to add your vocabulary.'}</p><div class="content-actions">${serverBacked ? '<button class="primary" data-create-set="true">Create learning set</button>' : ''}<button class="${serverBacked ? 'text-button' : 'primary'}" data-screen="settings">Import vocabulary ${icon('arrow')}</button></div></div></section>`, active);
 }
 
 function openSetEditor() {
@@ -957,7 +967,7 @@ function updateWordList({announceCount = false} = {}) {
 
 function vocabulary() {
   if (!deck) { emptyLearningSets('vocabulary'); return; }
-  app.innerHTML = chrome(`<section class="intro"><h1>Vocabulary</h1><p>${terms().length} words in ${escapeHtml(deck.title)}.</p>${serverBacked && deck.authored ? '<button class="secondary" data-add-word="true">Add word</button>' : ''}</section><label class="eyebrow" for="search">Search ${escapeHtml(langName(deck.termLang))} or ${escapeHtml(langName(deck.meaningLang))}</label><input id="search" class="search" type="search" placeholder="Find a word…" autocomplete="off" value="${escapeHtml(searchQuery)}"><div id="word-grid" class="vocabulary-grid"></div>`, 'vocabulary');
+  app.innerHTML = chrome(`<section class="intro"><h1>Vocabulary</h1><p>${terms().length} words in ${escapeHtml(deck.title)}.</p>${serverBacked && deck.authored ? '<button class="secondary" data-add-word="true">Add word</button>' : ''}</section>${terms().length ? `<label class="eyebrow" for="search">Search ${escapeHtml(langName(deck.termLang))} or ${escapeHtml(langName(deck.meaningLang))}</label><input id="search" class="search" type="search" placeholder="Find a word…" autocomplete="off" value="${escapeHtml(searchQuery)}">` : ''}<div id="word-grid" class="vocabulary-grid"></div>`, 'vocabulary');
   updateWordList();
 }
 
@@ -969,9 +979,9 @@ function detail(word) {
   if (!word) { screen = 'vocabulary'; vocabulary(); return; }
   screen = 'detail';
   const editable = serverBacked && deck.editable;
-  const editor = editDraft ? `<form id="word-edit-form" class="content-form"><label>Word<input name="term" required maxlength="4096" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(deck.termDir)}" value="${escapeHtml(editDraft.term)}"></label><label>Translation<input name="meaning" required maxlength="4096" lang="${escapeHtml(word.meaningLang)}" dir="${safeDirection(deck.meaningDir)}" value="${escapeHtml(editDraft.meaning)}"></label>${contentFeedback()}<div class="content-actions"><button class="primary" type="submit">Save changes</button><button class="secondary" type="button" data-edit-cancel="true">Cancel</button></div></form>` : `<div class="detail-heading"><h1>${termMarkup(word)}</h1>${listenButton(word)}</div><p class="detail-meaning">${meaningMarkup(word)}</p>${contentFeedback()}${editable ? '<div class="content-actions"><button class="secondary" data-edit-word="true">Edit word</button><button class="text-button danger" data-delete-word="true">Delete word</button></div>' : ''}`;
+  const editor = editDraft ? `<form id="word-edit-form" class="content-form"><label>Word<input name="term" required maxlength="4096" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(deck.termDir)}" value="${escapeHtml(editDraft.term)}"></label><label>Translation<input name="meaning" required maxlength="4096" lang="${escapeHtml(word.meaningLang)}" dir="${safeDirection(deck.meaningDir)}" value="${escapeHtml(editDraft.meaning)}"></label>${contentFeedback()}<div class="content-actions"><button class="primary" type="submit">Save changes</button><button class="secondary" type="button" data-edit-cancel="true">Cancel</button></div></form>` : `<div class="detail-heading"><h1>${termMarkup(word)}</h1>${listenButton(word) || '<span class="muted no-audio">No recording</span>'}</div><p class="detail-meaning">${meaningMarkup(word)}</p>${contentFeedback()}${editable && deleteConfirmation !== 'word' ? '<div class="content-actions"><button class="secondary" data-edit-word="true">Edit word</button><button class="text-button danger" data-delete-word="true">Delete word</button></div>' : ''}`;
   const confirmation = deleteConfirmation === 'word' ? `<section class="confirmation" role="alert"><p>Delete “${escapeHtml(word.term)}” from this set? Saved practice is kept.</p><div class="content-actions"><button class="primary danger-fill" data-confirm-delete-word="true">Delete word</button><button class="secondary" data-keep="true">Keep word</button></div></section>` : '';
-  app.innerHTML = chrome(`<button class="text-button" data-screen="vocabulary">← Vocabulary</button>${word.image ? `<img class="detail-image" src="${escapeHtml(word.image)}" alt="">` : ''}${editor}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>${confirmation}`, 'vocabulary');
+  app.innerHTML = chrome(`<button class="text-button" data-screen="vocabulary" aria-label="Back to vocabulary"><span aria-hidden="true">←</span> Vocabulary</button>${word.image ? `<img class="detail-image" src="${escapeHtml(word.image)}" alt="">` : ''}${editor}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>${confirmation}`, 'vocabulary');
 }
 
 async function mutateContent(action, values = {}) {
@@ -1077,7 +1087,7 @@ function practice() {
   const answered = selected !== null;
   const correct = selected === word.id;
   const speak = listenButton(word);
-  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="study" aria-label="Leave practice">${icon('close')}</button><div class="quiz-progress"><p>${escapeHtml(deck.title)} <span class="question-count">${position + 1} / ${questions.length}</span></p><div class="track" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${questions.length}" aria-valuenow="${answers.length}"><span style="width:${answers.length / questions.length * 100}%"></span></div></div></div><div class="quiz-kicker"><p class="eyebrow">CHOOSE THE ${escapeHtml(langName(deck.termLang).toUpperCase())} WORD</p><span class="muted" style="font-size:12px">Multiple choice</span></div><section class="quiz-card">${word.image ? `<div class="quiz-image-wrap"><img class="quiz-image" src="${escapeHtml(word.image)}" alt="" aria-hidden="true"></div>` : ''}<div class="prompt"><p>How do you say this in ${escapeHtml(langName(deck.termLang))}?</p><h1 id="question">${meaningMarkup(word)}</h1></div></section><div class="answers" role="group" aria-labelledby="question">${options.map((option,index) => {
+  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="study" aria-label="Leave practice">${icon('close')}</button><div class="quiz-progress"><p>${escapeHtml(deck.title)} <span class="question-count">${position + 1} / ${questions.length}</span></p><div class="track" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${questions.length}" aria-valuenow="${answers.length}"><span style="width:${answers.length / questions.length * 100}%"></span></div></div></div><div class="quiz-kicker"><p class="eyebrow">Choose the ${escapeHtml(langName(deck.termLang))} word</p><span class="muted quiz-mode">Multiple choice</span></div><section class="quiz-card">${word.image ? `<div class="quiz-image-wrap"><img class="quiz-image" src="${escapeHtml(word.image)}" alt="" aria-hidden="true"></div>` : ''}<div class="prompt"><p>How do you say this in ${escapeHtml(langName(deck.termLang))}?</p><h1 id="question">${meaningMarkup(word)}</h1></div></section><div class="answers" role="group" aria-labelledby="question">${options.map((option,index) => {
     const isCorrect = answered && option.id === word.id;
     const isSelected = answered && option.id === selected;
     const result = isCorrect ? 'Correct answer' : isSelected ? 'Your answer' : '';
@@ -1094,7 +1104,7 @@ function results() {
     const listen = listenButton(word);
     return `<div class="result-row">${word.image ? `<img src="${escapeHtml(word.image)}" alt="">` : ''}<div><strong>${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small></div>${listen}</div>`;
   }).join('');
-  app.innerHTML = `<main class="quiz-shell result"><div class="result-icon">${icon('check')}</div><h1>${lesson ? 'Lesson' : 'Practice'} complete</h1><p>${missed.length ? 'Review the words you missed.' : 'All words correct.'}</p>${lesson ? '<p class="footnote">Your answers are saved. Extra practice keeps review dates.</p>' : ''}<section class="score-panel" aria-label="Session results"><div><strong>${correct}<span style="display:inline;font-size:19px"> / ${answers.length}</span></strong><span>Correct answers</span></div><div><strong>${missed.length}</strong><span>Words to revisit</span></div></section><div class="result-actions">${missed.length ? '<button class="primary wide" data-start="mistakes">Practice missed words</button>' : lesson ? '<button class="primary wide" data-screen="study">Back to Study</button>' : '<button class="primary wide" data-start="all">Practice again</button>'}${lesson && !missed.length ? '' : '<button class="secondary wide" data-screen="study">Back to Study</button>'}</div>${missed.length ? `<section class="result-list"><div class="section-title"><h2>Another look</h2></div>${rows}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p></section>` : ''}</main>`;
+  app.innerHTML = `<main class="quiz-shell result"><div class="result-icon ${missed.length ? 'review' : ''}">${icon(missed.length ? 'book' : 'check')}</div><h1>${lesson ? 'Lesson' : 'Practice'} complete</h1><p>${missed.length ? 'Review the words you missed.' : 'All words correct.'}</p>${lesson ? '<p class="footnote">Your answers are saved. Extra practice keeps review dates.</p>' : ''}<section class="score-panel" aria-label="Session results"><div><strong>${correct}<span class="score-total"> / ${answers.length}</span></strong><span>Correct answers</span></div><div><strong>${missed.length}</strong><span>Words to revisit</span></div></section><div class="result-actions">${missed.length ? '<button class="primary wide" data-start="mistakes">Practice missed words</button>' : lesson ? '<button class="primary wide" data-screen="study">Back to Study</button>' : '<button class="primary wide" data-start="all">Practice again</button>'}${lesson && !missed.length ? '' : '<button class="secondary wide" data-screen="study">Back to Study</button>'}</div>${missed.length ? `<section class="result-list"><div class="section-title"><h2>Another look</h2></div>${rows}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p></section>` : ''}</main>`;
 }
 
 function defaultMapping(fields) {
@@ -1390,15 +1400,15 @@ function importSettings() {
 }
 
 function settings() {
-  const management = serverBacked && deck?.editable ? `<section class="settings-card"><h2>Manage ${escapeHtml(deck.title)}</h2>${renameDraft !== null ? `<form id="deck-rename-form" class="content-form"><label>Set name<input name="title" maxlength="120" required value="${escapeHtml(renameDraft)}"></label>${contentFeedback()}<div class="content-actions"><button class="primary" type="submit">Save name</button><button class="secondary" type="button" data-rename-cancel="true">Cancel</button></div></form>` : `<div class="content-actions"><button class="secondary" data-rename-set="true">Rename set</button>${deck.imported ? '<button class="text-button" data-restore-media="true">Restore missing media</button>' : ''}<button class="text-button danger" data-delete-set="true">Delete set</button></div>${contentFeedback()}`}${deleteConfirmation === 'set' ? `<section class="confirmation" role="alert"><p>Delete “${escapeHtml(deck.title)}” from your learning sets? Your practice history${deck.imported ? ' and Anki export are' : ' is'} kept.</p><div class="content-actions"><button class="primary danger-fill" data-confirm-delete-set="true">Delete set</button><button class="secondary" data-keep="true">Keep set</button></div></section>` : ''}</section>` : '';
-  app.innerHTML = chrome(`<section class="intro"><h1>Settings</h1></section><div class="settings-stack"><section class="settings-card"><h2 id="learning-set-label">Learning set</h2>${!decks.length ? '<p>No learning sets yet. Import an Anki file below.</p>' : ''}<div class="deck-options" role="radiogroup" aria-labelledby="learning-set-label">${decks.map(option => `<label class="deck-option ${option.id === deck?.id ? 'selected' : ''}"><input type="radio" name="learning-set" value="${escapeHtml(option.id)}" ${option.id === deck?.id ? 'checked' : ''}><span><strong>${escapeHtml(option.title)}</strong><small>${escapeHtml(langName(option.termLang))} → ${escapeHtml(langName(option.meaningLang))}${!option.imported && !option.authored ? ' · Default' : ''}</small></span></label>`).join('')}</div>${serverBacked && catalogCursor ? '<button class="text-button" data-catalog-more="true">Load more learning sets</button>' : ''}${serverBacked ? '<button class="secondary" data-create-set="true">Create learning set</button>' : ''}</section>${management}${serverBacked ? accountSettings() + tokenSettings() : ''}<section class="settings-card"><h2>Pronunciation</h2><label class="switch-row" for="auto-pronounce"><span><strong>Play after I answer</strong></span><input id="auto-pronounce" type="checkbox" role="switch" ${autoPronounce ? 'checked' : ''}></label>${storageAvailable ? '' : '<p class="storage-note">This choice lasts for this visit.</p>'}</section>${serverBacked ? importSettings() : ''}${serverBacked ? '' : '<p class="settings-footnote">Practice resets when this preview reloads.</p>'}</div>`, 'settings');
+  const management = serverBacked && deck?.editable ? `<section class="settings-card"><h2>Manage ${escapeHtml(deck.title)}</h2>${renameDraft !== null ? `<form id="deck-rename-form" class="content-form"><label>Set name<input name="title" maxlength="120" required value="${escapeHtml(renameDraft)}"></label>${contentFeedback()}<div class="content-actions"><button class="primary" type="submit">Save name</button><button class="secondary" type="button" data-rename-cancel="true">Cancel</button></div></form>` : `${deleteConfirmation === 'set' ? '' : `<div class="content-actions"><button class="secondary" data-rename-set="true">Rename set</button>${deck.imported ? '<button class="text-button" data-restore-media="true">Restore missing media</button>' : ''}<button class="text-button danger" data-delete-set="true">Delete set</button></div>`}${contentFeedback()}`}${deleteConfirmation === 'set' ? `<section class="confirmation" role="alert"><p>Delete “${escapeHtml(deck.title)}” from your learning sets? Your practice history${deck.imported ? ' and Anki export are' : ' is'} kept.</p><div class="content-actions"><button class="primary danger-fill" data-confirm-delete-set="true">Delete set</button><button class="secondary" data-keep="true">Keep set</button></div></section>` : ''}</section>` : '';
+  app.innerHTML = chrome(`<section class="intro"><h1>Settings</h1></section><div class="settings-stack"><section class="settings-card"><h2 id="learning-set-label">Learning set</h2>${!decks.length ? '<p>No learning sets yet. Import an Anki file below.</p>' : ''}<div class="deck-options" role="radiogroup" aria-labelledby="learning-set-label">${decks.map(option => `<label class="deck-option ${option.id === deck?.id ? 'selected' : ''}"><input type="radio" name="learning-set" value="${escapeHtml(option.id)}" ${option.id === deck?.id ? 'checked' : ''}><span><strong>${escapeHtml(option.title)}</strong><small>${escapeHtml(langName(option.termLang))} → ${escapeHtml(langName(option.meaningLang))}${!option.imported && !option.authored ? ' · Default' : ''}</small></span></label>`).join('')}</div>${serverBacked ? `<div class="content-actions">${catalogCursor ? '<button class="text-button" data-catalog-more="true">Load more learning sets</button>' : ''}<button class="secondary" data-create-set="true">Create learning set</button></div>` : ''}</section>${management}${serverBacked ? accountSettings() + tokenSettings() : ''}<section class="settings-card"><h2>Pronunciation</h2><label class="switch-row" for="auto-pronounce"><span><strong>Play after I answer</strong></span><input id="auto-pronounce" type="checkbox" role="switch" ${autoPronounce ? 'checked' : ''}></label>${storageAvailable ? '' : '<p class="storage-note">This choice lasts for this visit.</p>'}</section>${serverBacked ? importSettings() : ''}${serverBacked ? '' : '<p class="settings-footnote">Practice resets when this preview reloads.</p>'}</div>`, 'settings');
 }
 
 function render() {
   clearTimeout(reviewTimer);
   if (!user || screen !== 'settings') clearPasswordForm();
   if (!user || screen !== 'settings') clearTokenControls();
-  if (serverBacked && (!accountLoaded || !user || !deckLoaded)) {
+  if (serverBacked && (!accountLoaded || !user || deckPending())) {
     accountView();
     updateControls();
     return;
@@ -1543,7 +1553,7 @@ app.addEventListener('click', event => {
     if (button.dataset.renameSet) { renameDraft = deck.title; contentError = ''; render(); app.querySelector('#deck-rename-form input')?.focus(); return; }
     if (button.dataset.renameCancel) { renameDraft = null; contentError = ''; contentPending = null; render(); return; }
     if (button.dataset.deleteWord || button.dataset.deleteSet) { deleteConfirmation = button.dataset.deleteWord ? 'word' : 'set'; render(); app.querySelector('.confirmation button')?.focus(); return; }
-    if (button.dataset.keep) { deleteConfirmation = null; render(); return; }
+    if (button.dataset.keep) { const trigger = deleteConfirmation === 'word' ? '[data-delete-word]' : '[data-delete-set]'; deleteConfirmation = null; render(); app.querySelector(trigger)?.focus(); return; }
     if (button.dataset.confirmDeleteWord) { stopAudio(); mutateContent('word-delete'); return; }
     if (button.dataset.confirmDeleteSet) { stopAudio(); mutateContent('delete'); return; }
     if (button.dataset.contentRetry) {
@@ -1706,6 +1716,7 @@ app.addEventListener('submit', async event => {
     if (current !== generation) return;
     user = result.user;
     deck = undefined;
+    deckShown = false;
     clearPractice();
     accountLoaded = true;
     catalogLoaded = false;
@@ -1751,7 +1762,7 @@ window.addEventListener('pageshow', event => {
 });
 
 if (serverBacked) {
-  document.querySelector('.prototype-label').textContent = 'Private vocabulary and practice';
+  document.querySelector('.prototype-label').hidden = true;
   loadRegistrationConfig();
   initializeAccount();
 } else render();
