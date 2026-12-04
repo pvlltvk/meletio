@@ -129,6 +129,7 @@ async (page, options = {}) => {
     const id = await page.evaluate(() => questions[position].word.id);
     await page.locator(`[data-answer="${id}"]`).click();
     await page.locator('[data-retry]').waitFor();
+    check(await page.locator(`[data-answer="${id}"]`).getAttribute('aria-pressed') === 'true', 'Failed save lost the selected answer before retry');
     check(JSON.stringify(await state()) === JSON.stringify(beforeFailure) && (await summary()).new === 9, 'Failed lesson save changed answer/schedule');
     await page.locator('[data-retry]').click(); await page.locator('#continue').waitFor(); await ready();
     check((await summary()).new === 8, 'Retried lesson answer did not schedule one word');

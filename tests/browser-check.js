@@ -20,9 +20,11 @@ async (page, options = {}) => {
   const root = options.url || 'http://127.0.0.1:4173/preview.html';
   const capture = async name => { if (options.screenshotDirectory) await page.screenshot({path: options.screenshotDirectory + '/' + name + '.png', fullPage: true}); };
   const settings = () => page.getByRole('button', {name: 'Settings', exact: true}).click();
-  const correctAnswer = async () => {
+  const correctAnswer = async (viaKeyboard = false) => {
     const id = await page.evaluate(() => questions[position].word.id);
-    await page.locator(`[data-answer="${id}"]`).click();
+    const answer = page.locator(`[data-answer="${id}"]`);
+    if (viaKeyboard) await answer.press('Enter');
+    else await answer.click();
   };
   await page.goto(root);
   await page.evaluate(() => localStorage.clear());
@@ -159,13 +161,13 @@ async (page, options = {}) => {
       }
       await page.evaluate(()=>startPractice());
       check(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)),`Practice overflow ${id}/${size.width}`);
-      await correctAnswer();
-      const visible=await page.locator('#continue').evaluate(el=>{const rect=el.getBoundingClientRect();return rect.top>=0&&rect.bottom<=innerHeight;});
-      check(visible,`Continue not visible ${id}/${size.width}`);
+      await correctAnswer(true);
+      const focusedAndVisible=await page.locator('#continue').evaluate(el=>{const rect=el.getBoundingClientRect();return document.activeElement===el&&rect.top>=0&&rect.bottom<=innerHeight;});
+      check(focusedAndVisible,`Keyboard answer did not focus a visible Continue button ${id}/${size.width}`);
     }
     layouts.push(size);
   }
-  passed.push('both decks fit 4 viewport sizes; Continue visible on short screens');
+  passed.push('both decks fit 4 viewport sizes and keyboard answers focus a visible Continue button');
   await page.evaluate(()=>{
     const third={id:'demo-tr',title:'Turkish fixture',termLang:'tr',meaningLang:'en',termDir:'ltr',meaningDir:'ltr',words:deck.words.slice(0,4).map((w,i)=>({...w,id:String(i+1),term:['IŞIK','İNCİR','SU','EV'][i],meaning:['light','fig','water','house'][i],termLang:'tr',audio:null}))};
     decks.push(third);deck=third;screen='vocabulary';searchQuery='ışık';render();

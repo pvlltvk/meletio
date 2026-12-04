@@ -50,6 +50,7 @@
 @media(max-width:779px){.quiz-image-wrap{height:178px}.global-notice{margin:8px 20px}.switch-row{min-height:58px}}
 .answer[aria-disabled="true"]{cursor:default}
 .answer[aria-disabled="true"]:not(.correct):not(.incorrect){opacity:.7}
+.answers button[aria-pressed="true"]:disabled{opacity:1;outline:2px solid var(--blue);outline-offset:1px}
 .answer.correct{border-color:#2a9671;background:#eef8f3;color:#177653}
 .answer.incorrect{border-color:#ca7b81;background:#fcf0f0;color:#ae3c46}
 .continue{scroll-margin-block:16px}
