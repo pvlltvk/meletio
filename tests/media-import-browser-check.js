@@ -1,6 +1,6 @@
 async (page, options = {}) => {
   if (!options.packagePath) throw new Error('Provide a synthetic packagePath');
-  const context = await page.context().browser().newContext({viewport: {width: 390, height: 844}});
+  const context = await page.context().browser().newContext({viewport: {width: 390, height: 844}, hasTouch: true});
   page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -52,7 +52,77 @@ async (page, options = {}) => {
     check(await page.evaluate(() => importPreview.report.media.audio === 3), 'Repair preview lost audio');
     await commit();
     check(await page.evaluate(original => deck.id === original.id && deck.words.every((word, index) => word.id === original.words[index].id && word.image === original.words[index].image) && deck.words.filter(word => word.audio).length === 3, original), 'Repair changed identities/media or missed recordings');
+    let answerRequests = 0;
+    let navigations = 0;
+    const imageRequests = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/api\/training\/[^/]+\/answer$/.test(new URL(request.url()).pathname)) answerRequests++;
+      if (request.resourceType() === 'image') imageRequests.push(request.url());
+    });
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+    await page.setViewportSize({width: 390, height: 390});
+    await page.getByRole('button', {name: 'Study', exact: true}).click();
+    await ready();
+    await page.locator('[data-start=lesson]').click();
+    await ready();
+    const image = page.locator('.quiz-image');
+    await image.evaluate(element => element.decode());
+    const imageUrl = await image.evaluate(element => element.currentSrc);
+    const firstLoads = imageRequests.filter(url => url === imageUrl).length;
+    const firstImageMs = await page.evaluate(url => performance.getEntriesByName(url).at(-1)?.duration ?? null, imageUrl);
+    const answerId = await page.evaluate(() => questions[position].word.id);
+    const answer = page.locator(`[data-answer="${answerId}"]`);
+    await answer.scrollIntoViewIfNeeded();
+    await page.evaluate(() => {
+      const evidence = {
+        prompt: document.querySelector('#question'), image: document.querySelector('.quiz-image'),
+        scroll: window.scrollY, tappedAt: null
+      };
+      document.addEventListener('click', () => { evidence.tappedAt = performance.now(); }, {capture: true, once: true});
+      window.quizEvidence = evidence;
+      const fetch = window.fetch;
+      const gate = new Promise(resolve => {
+        window.releaseQuizSave = () => {
+          window.fetch = fetch;
+          resolve();
+        };
+      });
+      window.fetch = async (...args) => {
+        if (typeof args[0] === 'string' && /\/api\/training\/[^/]+\/answer\?/.test(args[0])) await gate;
+        return fetch(...args);
+      };
+    });
+    await answer.tap();
+    const pending = await page.evaluate(() => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+        pressed: Boolean(document.querySelector('[data-answer][aria-pressed=true]')),
+        frameMs: performance.now() - window.quizEvidence.tappedAt,
+        scroll: window.scrollY === window.quizEvidence.scroll
+      })));
+    }));
+    await answer.dispatchEvent('click');
+    await page.evaluate(() => window.releaseQuizSave());
+    await page.locator('#continue').waitFor();
+    await ready();
+    const settled = await page.evaluate(() => ({
+      prompt: document.querySelector('#question') === window.quizEvidence.prompt,
+      image: document.querySelector('.quiz-image') === window.quizEvidence.image,
+      scroll: window.scrollY === window.quizEvidence.scroll,
+      count: answers.length
+    }));
+    check(pending.pressed, `Answer selection was invisible while saving: ${JSON.stringify({pending, settled})}`);
+    check(pending.scroll && settled.scroll, 'Tapping an answer moved the quiz on a short screen');
+    check(settled.prompt && settled.image, 'Saving an answer replaced the question or its image');
+    check(navigations === 0 && imageRequests.filter(url => url === imageUrl).length === firstLoads, 'Answering navigated or requested the current image again');
+    check(answerRequests === 1 && settled.count === 1, 'Double tap saved more than one answer');
+    await page.locator('#continue').click();
+    await ready();
+    await image.evaluate(element => element.decode());
+    check(await image.evaluate(element => element.currentSrc) === imageUrl, 'Next question should use the same synthetic image');
+    const nextLoads = imageRequests.filter(url => url === imageUrl).length - firstLoads;
+    const nextImageMs = nextLoads ? await page.evaluate(url => performance.getEntriesByName(url).at(-1)?.duration ?? null, imageUrl) : 0;
     check(errors.length === 0, errors.join('; '));
-    return {passed: ['automatic preview with content-based defaults and optimized pictures', 'coverage warning for a field without recordings', 'explicit repair preserves word and picture identities and restores recordings'], pageErrors: errors};
+    return {passed: ['automatic preview with content-based defaults and optimized pictures', 'coverage warning for a field without recordings', 'explicit repair preserves word and picture identities and restores recordings', 'mobile answer selection and saving preserve the question, image, and scroll without a duplicate save'], pageErrors: errors,
+      timings: {pendingFrameMs: pending.frameMs, firstImageMs, nextImageMs, nextImageRequests: nextLoads}};
   } finally { await context.close(); }
 }

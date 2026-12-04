@@ -426,7 +426,8 @@ function updateControls() {
     panel.innerHTML = failedOperation
       ? `<p>${escapeHtml(failedOperation.error)}</p>${failedOperation.conflict ? '<button class="secondary" data-reload="true">Reload saved practice</button>' : '<button class="secondary" data-retry="true">Try again</button>'}`
       : `<p>${deckLoaded ? 'Saving…' : 'Loading…'}</p>`;
-    app.prepend(panel);
+    if (screen === 'practice' && app.querySelector('.quiz-shell')) app.querySelector('.quiz-shell').append(panel);
+    else app.prepend(panel);
   }
   app.classList.toggle('busy', Boolean(busy || importBusy || authoringEditor?.busy));
   app.querySelectorAll('button, input, select').forEach(control => {
@@ -599,15 +600,30 @@ async function runOperation(operation) {
   } finally {
     if (current === generation) {
       busy = false;
-      render();
-      if (!failedOperation && screen === 'practice') focusElement(document.querySelector(selected === null ? attempt?.exercise === 'recall' ? '#recall-draft' : '[data-answer]' : '#continue'));
-      else if (!failedOperation) focusHeading();
+      if (operation.answerInput && user && screen === 'practice' && app.querySelector('.answers')) {
+        if (!failedOperation) showAcceptedAnswer();
+        updateControls();
+        prepareVisibleAudio();
+        if (!failedOperation) focusContinue(operation.answerInput);
+      } else {
+        render();
+        if (!failedOperation && screen === 'practice') focusElement(document.querySelector(selected === null ? attempt?.exercise === 'recall' ? '#recall-draft' : '[data-answer]' : '#continue'));
+        else if (!failedOperation) focusHeading();
+      }
     } else if (!user) render();
   }
 }
 
-function saveTraining(path, body, accept) {
-  return runOperation({path: path + '?format=compact', body: {...body, requestId: operationId()}, accept});
+function saveTraining(path, body, accept, answerInput) {
+  return runOperation({path: path + '?format=compact', body: {...body, requestId: operationId()}, accept, answerInput});
+}
+
+function saveAnswer(button, input, choice) {
+  button.setAttribute('aria-pressed', 'true');
+  saveTraining(`/api/training/${attempt.id}/answer`, {position, ...choice, revision: attempt.revision}, async result => {
+    await useAttempt(result.attempt);
+    afterAnswer();
+  }, input);
 }
 
 function afterAnswer() {
@@ -1124,16 +1140,34 @@ function practice() {
   const question = questions[position];
   if (!question) { screen = 'results'; results(); return; }
   const {word, options} = question;
-  const answered = selected !== null;
   const recall = attempt?.exercise === 'recall';
-  const correct = recall ? answers[position]?.correct : selected === word.id;
-  const speak = listenButton(word);
-  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="study" aria-label="Leave practice">${icon('close')}</button><div class="quiz-progress"><p><span class="quiz-title">${escapeHtml(deck.title)}</span> <span class="question-count">${position + 1} / ${questions.length}</span></p><div class="track" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${questions.length}" aria-valuenow="${answers.length}"><span style="width:${answers.length / questions.length * 100}%"></span></div></div></div><div class="quiz-kicker"><p class="eyebrow">${recall ? 'Recall' : 'Choose'} the ${escapeHtml(langName(deck.termLang))} word</p><span class="muted quiz-mode">${recall ? 'Recall' : 'Multiple choice'}</span></div><section class="quiz-card">${word.image ? `<div class="quiz-image-wrap"><img class="quiz-image" src="${escapeHtml(word.image)}" alt="" aria-hidden="true"></div>` : ''}<div class="prompt"><p>How do you say this in ${escapeHtml(langName(deck.termLang))}?</p><h1 id="question">${meaningMarkup(word)}</h1></div></section><div class="answers${recall ? ' recall-answers' : ''}" role="group" aria-labelledby="question">${recall ? answered ? '' : recallControls(word) : options.map((option,index) => {
-    const isCorrect = answered && option.id === word.id;
-    const isSelected = answered && option.id === selected;
-    const result = isCorrect ? 'Correct answer' : isSelected ? 'Your answer' : '';
-    return `<button class="answer ${isCorrect ? 'correct' : ''} ${isSelected && !correct ? 'incorrect' : ''}" data-answer="${escapeHtml(option.id)}" aria-disabled="${answered}"><span class="letter" aria-hidden="true">${String.fromCharCode(65 + index)}</span><span class="answer-term">${termMarkup(option)}</span>${result ? `<span class="answer-result">${result}</span>` : ''}${answered && (isCorrect || isSelected) ? `<span class="mark" aria-hidden="true">${isCorrect ? '✓' : '×'}</span>` : ''}</button>`;
-  }).join('')}</div>${answered ? `<section class="feedback ${correct ? '' : 'wrong'}"><div><strong>${correct ? 'That’s right.' : 'A word to revisit.'}</strong><small>${termMarkup(word)} · ${meaningMarkup(word)}</small></div>${speak}</section>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}<button class="primary wide continue" id="continue">${position === questions.length-1 ? 'See results' : 'Continue'} ${icon('arrow')}</button>` : ''}</main>`;
+  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="study" aria-label="Leave practice">${icon('close')}</button><div class="quiz-progress"><p><span class="quiz-title">${escapeHtml(deck.title)}</span> <span class="question-count">${position + 1} / ${questions.length}</span></p><div class="track" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${questions.length}" aria-valuenow="${answers.length}"><span style="width:${answers.length / questions.length * 100}%"></span></div></div></div><div class="quiz-kicker"><p class="eyebrow">${recall ? 'Recall' : 'Choose'} the ${escapeHtml(langName(deck.termLang))} word</p><span class="muted quiz-mode">${recall ? 'Recall' : 'Multiple choice'}</span></div><section class="quiz-card">${word.image ? `<div class="quiz-image-wrap"><img class="quiz-image" src="${escapeHtml(word.image)}" alt="" aria-hidden="true"></div>` : ''}<div class="prompt"><p>How do you say this in ${escapeHtml(langName(deck.termLang))}?</p><h1 id="question">${meaningMarkup(word)}</h1></div></section><div class="answers${recall ? ' recall-answers' : ''}" role="group" aria-labelledby="question">${recall ? selected === null ? recallControls(word) : '' : options.map((option,index) => `<button class="answer" data-answer="${escapeHtml(option.id)}" aria-disabled="false"><span class="letter" aria-hidden="true">${String.fromCharCode(65 + index)}</span><span class="answer-term">${termMarkup(option)}</span></button>`).join('')}</div></main>`;
+  if (selected !== null) showAcceptedAnswer();
+}
+
+function showAcceptedAnswer() {
+  const word = questions[position].word;
+  const correct = answers[position].correct;
+  const choices = app.querySelector('.answers');
+  if (attempt?.exercise === 'recall') choices.replaceChildren();
+  else for (const button of choices.querySelectorAll('[data-answer]')) {
+    const isCorrect = button.dataset.answer === String(word.id);
+    button.removeAttribute('aria-pressed');
+    button.setAttribute('aria-disabled', 'true');
+    if (!isCorrect && button.dataset.answer !== selected) continue;
+    button.classList.add(isCorrect ? 'correct' : 'incorrect');
+    button.insertAdjacentHTML('beforeend', `<span class="answer-result">${isCorrect ? 'Correct answer' : 'Your answer'}</span><span class="mark" aria-hidden="true">${isCorrect ? '✓' : '×'}</span>`);
+  }
+  const track = app.querySelector('.quiz-progress .track');
+  track.setAttribute('aria-valuenow', answers.length);
+  track.firstElementChild.style.width = `${answers.length / questions.length * 100}%`;
+  choices.insertAdjacentHTML('afterend', `<section class="feedback ${correct ? '' : 'wrong'}"><div><strong>${correct ? 'That’s right.' : 'A word to revisit.'}</strong><small>${termMarkup(word)} · ${meaningMarkup(word)}</small></div>${listenButton(word)}</section>${word.audio ? '<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>' : ''}<button class="primary wide continue" id="continue">${position === questions.length-1 ? 'See results' : 'Continue'} ${icon('arrow')}</button>`);
+}
+
+function focusContinue(input) {
+  const button = app.querySelector('#continue');
+  if (input === 'keyboard') focusElement(button);
+  else button?.focus({preventScroll: true});
 }
 
 function results() {
@@ -1693,19 +1727,16 @@ app.addEventListener('click', event => {
     focusHeading();
   } else if (button.dataset.recallReveal && attempt?.exercise === 'recall' && selected === null) {
     recallRevealed = true;
-    render();
-    focusElement(app.querySelector('#recall-answer'));
+    app.querySelector('.answers').innerHTML = recallControls(questions[position].word);
+    prepareVisibleAudio();
+    const answer = app.querySelector('#recall-answer');
+    if (event.detail) answer.focus({preventScroll: true});
+    else focusElement(answer);
   } else if (button.dataset.recallGrade && recallRevealed && attempt?.exercise === 'recall' && selected === null) {
-    saveTraining(`/api/training/${attempt.id}/answer`, {position, grade: button.dataset.recallGrade, revision: attempt.revision}, async result => {
-      await useAttempt(result.attempt);
-      afterAnswer();
-    });
+    saveAnswer(button, event.detail ? 'pointer' : 'keyboard', {grade: button.dataset.recallGrade});
   } else if (button.dataset.answer && selected === null) {
     if (serverBacked) {
-      saveTraining(`/api/training/${attempt.id}/answer`, {position, optionId: button.dataset.answer, revision: attempt.revision}, async result => {
-        await useAttempt(result.attempt);
-        afterAnswer();
-      });
+      saveAnswer(button, event.detail ? 'pointer' : 'keyboard', {optionId: button.dataset.answer});
       return;
     }
     const option = questions[position].options.find(word => String(word.id) === button.dataset.answer);
@@ -1719,12 +1750,11 @@ app.addEventListener('click', event => {
         return played;
       })
       : Promise.resolve(false);
-    practice();
+    showAcceptedAnswer();
     prepareVisibleAudio();
     const selectedOption = questions[position].options.find(option => String(option.id) === selected);
     announceAnswer(selected === String(word.id), selectedOption || word, word);
-    const continueButton = document.querySelector('#continue');
-    focusElement(continueButton);
+    focusContinue(event.detail ? 'pointer' : 'keyboard');
     automaticPlayback.catch(() => {});
   } else if (button.id === 'continue') {
     stopAudio();
