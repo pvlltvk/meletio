@@ -55,6 +55,14 @@ that progression and makes the word due in 10 minutes. Each first answer saves
 its review date immediately, including when you leave a lesson unfinished.
 Intervals are elapsed time from the server's saved answer, rather than midnight.
 
+Vocabulary opens on **Practise today**. Missed words and words you revealed come
+first, followed by scheduled reviews. Choose **I recalled it** before seeing the
+answer, then **Got it** to confirm or **Review again** to keep practising. **Show
+answer** records that you needed help. Once you recover a difficult word, it
+returns on the next local calendar day. Your ordinary lesson stays available
+while you work through this list. **All words** opens the searchable vocabulary
+and each word’s practice history.
+
 Study shows due/new counts and the next review time when you are up to date.
 **Practice all words** and missed-word retries remain available without changing
 review dates. Lessons still use choices from the full learning set; even a

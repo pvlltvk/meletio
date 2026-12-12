@@ -129,6 +129,7 @@ async (page, options = {}) => {
     await page.locator('[data-delete-word]').click();
     await page.locator('[data-confirm-delete-word]').click();
     await page.locator('[aria-label="Main navigation"] [data-screen="vocabulary"]').click();
+    await page.locator('[data-vocab-view=all]').click();
     check(await page.locator('.word-card').count() === 3, 'Deleted word remained in current vocabulary');
 
     await settings();

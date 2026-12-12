@@ -205,6 +205,7 @@ async (page, options = {}) => {
     await page.locator('[data-screen=study]').click(); await ready();
     check(await page.getByText('Add a word to start a recall lesson.').count() === 1, 'Empty set has no recall state');
     await page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
+    await page.locator('[data-vocab-view=all]').click();
     await page.locator('[data-add-word]').click();
     await page.locator('#add-word-form [name=term]').fill('βιβλίο');
     await page.locator('#add-word-form [name=meaning]').fill('book');
@@ -289,6 +290,82 @@ async (page, options = {}) => {
     await advance();
     check(await page.getByRole('button', {name: 'Back to Study', exact: true}).count() === 1, 'Single-word recall retry has no way back to Study');
     passed.push('one-word recall reveal, local draft, saved feedback resume, results and retry');
+
+
+    await page.getByRole('button', {name: 'Back to Study', exact: true}).click(); await ready();
+    const vocabulary = () => page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
+    const dailyControl = action => page.locator(`[data-daily-action="${action}"]`);
+    const cardPosition = () => page.locator('.quiz-card').evaluate(card => {
+      const {x, y, width, height} = card.getBoundingClientRect();
+      return {x, y, width, height, scroll: window.scrollY};
+    });
+    const checkCardPosition = async (positionBefore, action) => {
+      const after = await cardPosition();
+      check(Object.keys(after).every(key => Math.abs(after[key] - positionBefore[key]) < 1), `${action} moved the quiz card or scroll`);
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${action} overflows the phone width`);
+    };
+    await page.setViewportSize({width: 320, height: 568});
+    await vocabulary();
+    await page.getByText('Missed today', {exact: true}).waitFor();
+    await dailyControl('start').click();
+    const draft = 'synthetic local draft';
+    await page.locator('#daily-draft').fill(draft);
+    const sent = [];
+    let abortDeclaration = true;
+    await page.route('**/api/today', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const payload = route.request().postDataJSON();
+      sent.push(payload);
+      if (payload.action === 'declare' && abortDeclaration) {
+        abortDeclaration = false;
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    });
+    const beforeDeclaration = await cardPosition();
+    await dailyControl('declare').evaluate(button => button.click());
+    await page.locator('[data-retry]').waitFor();
+    check(await page.locator('#daily-answer').count() === 0, 'Failed declaration exposed the answer');
+    await page.locator('[data-retry]').evaluate(button => button.click());
+    await page.locator('#daily-answer').waitFor();
+    await checkCardPosition(beforeDeclaration, 'Declaration retry');
+    check(sent.filter(payload => payload.action === 'declare').length === 2, 'The declaration retry did not resubmit once');
+    check(sent[0].occurrenceId === sent[1].occurrenceId, 'Declaration retry changed the prompt occurrence');
+    check(!JSON.stringify(sent).includes(draft) && sent.every(payload => !Object.hasOwn(payload, 'draft')), 'Daily recall sent the local draft');
+    await page.reload(); await ready();
+    await page.locator('#daily-answer').waitFor();
+    check(await page.locator('#daily-answer').innerText() === 'βιβλίο', 'Reload lost the saved answer comparison');
+    check(!(await page.locator('.quiz-shell').innerText()).includes(draft), 'Reload restored a local draft');
+    await dailyControl('miss').click();
+    await page.locator('#daily-draft').waitFor();
+
+    const beforeReveal = await cardPosition();
+    await dailyControl('reveal').evaluate(button => button.click());
+    await page.locator('#daily-answer').waitFor();
+    await checkCardPosition(beforeReveal, 'Show answer');
+    check(await dailyControl('confirm').count() === 0, 'Showing the answer permits a recall credit');
+    await page.getByRole('button', {name: 'Leave practice', exact: true}).click();
+    await page.getByText('Needed the answer', {exact: true}).waitFor();
+    await dailyControl('start').click();
+    await page.locator('#daily-answer').waitFor();
+    await dailyControl('next').click();
+    await dailyControl('declare').click();
+    await dailyControl('confirm').click();
+    await page.getByText('You’ve finished today’s reviews.', {exact: true}).waitFor();
+    await page.reload(); await ready();
+    if (!await page.getByText('You’ve finished today’s reviews.', {exact: true}).count()) await vocabulary();
+    await page.getByText('You’ve finished today’s reviews.', {exact: true}).waitFor();
+    check(await dailyControl('start').count() === 0, 'A future review remained in today’s queue');
+    await page.locator('[data-vocab-view=all]').click();
+    await page.locator('.word-card').getByText('βιβλίο', {exact: true}).click();
+    const progress = page.locator('.settings-card').filter({has: page.getByRole('heading', {name: 'Word progress', exact: true})});
+    await progress.getByText('Recalled without help on 1 day.', {exact: true}).waitFor();
+    await progress.getByText(/^Needed the answer · /).waitFor();
+    await progress.getByText(/^Next review · /).waitFor();
+    await page.unroute('**/api/today');
+    await page.setViewportSize({width: 390, height: 844});
+    passed.push('daily recall preserves reveal and retry state, local drafts and phone layout through completion and reload');
 
     const longDeck = await recallPost('/api/authoring/decks', {requestId: unique + '-long-deck', title: 'LongLabel'.repeat(9),
       termLang: 'ar', meaningLang: 'en', termDir: 'rtl', meaningDir: 'ltr'});

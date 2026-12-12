@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {ContentRepository} from './content';
+import {ContentRepository, deckMetadata} from './content';
 import {transaction} from './database';
 import {fingerprint, practiceCalendar, Reviews} from './reviews';
 import {ApiError, fields, invalid, stringField, type Deck, type Word} from './types';
@@ -66,7 +66,7 @@ export class DailyPractice {
       .get(userId, deck.id) as StoredPrompt | undefined;
     const prompt = active && versions.get(active.wordId) === active.fingerprint && queue.some(entry => entry.wordId === active.wordId)
       ? publicPrompt(active, deck, deck.words.find(word => word.id === active.wordId)!) : null;
-    return {queue, details, prompt};
+    return {queue, details, prompt, deckRevision: deckMetadata(deck).revision};
   }
 
   current(userId: string, deckId: string, zone: unknown) {

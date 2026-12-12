@@ -44,6 +44,7 @@ async (page, options = {}) => {
     await ready(id);
     await page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
     await ready(id);
+    await page.locator('[data-vocab-view=all]').click();
   };
   const openForm = async () => {
     if (!await page.locator('#add-word-form').count()) await page.locator('[data-add-word]').click();

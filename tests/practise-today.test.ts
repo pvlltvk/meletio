@@ -22,6 +22,7 @@ const deck: Content['decks'][number] = {
 
 type Prompt = {id: string; wordId: string; stage: string; word: {id: string; term: string; meaning: string; termLang: string; meaningLang: string}};
 type Today = {
+  deckRevision: number;
   queue: {wordId: string; reason: string}[];
   details: Record<string, {recallDays: number; lastDifficulty: {outcome: string; at: number} | null; lastRecall: number | null; nextDue: number | null}>;
   prompt: Prompt | null;
@@ -221,8 +222,10 @@ test('a revised word rejects confirmation of a stale prompt and supplies current
 
   const {body} = await request<{deck: {revision: number}}>('/api/decks/demo', cookie);
   const revised = {term: 'μήλο', meaning: 'an apple', revision: body.deck.revision, requestId: randomUUID()};
-  await request('/api/decks/demo/words/apple/edit', cookie, revised);
+  const saved = await request<{revision: number}>('/api/decks/demo/words/apple/edit', cookie, revised);
   const current = await today(cookie);
+  assert.equal(current.deckRevision, saved.body.revision);
+  assert.notEqual(current.deckRevision, body.deck.revision);
   assert.equal(current.prompt, null);
   assert.deepEqual(current.queue, []);
   assert.deepEqual(current.details.apple, {recallDays: 0, lastDifficulty: null, lastRecall: null, nextDue: null});

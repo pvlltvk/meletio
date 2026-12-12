@@ -179,6 +179,7 @@ async (page, options = {}) => {
     await page.locator(`[name="learning-set"][value="${authored.id}"]`).check();
     await page.getByRole('heading', {name: `Manage Script ${unique}`, exact: true}).waitFor();
     await page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
+    await page.locator('[data-vocab-view=all]').click();
     check(await page.locator('[data-word]').count() === 4, 'Authored vocabulary did not load in the app');
     await page.waitForFunction(() => [...document.querySelectorAll('.word-image img')].every(image => image.complete && image.naturalWidth > 0));
     await page.getByRole('button', {name: 'Study', exact: true}).click();
