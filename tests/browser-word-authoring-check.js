@@ -37,6 +37,7 @@ async (page, options = {}) => {
     await ready(id);
     await page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
     await ready(id);
+    await page.locator('[data-vocab-view=all]').click();
   };
   const openForm = async () => {
     if (!await page.locator('#add-word-form').count()) await page.locator('[data-add-word]').click();
@@ -110,6 +111,7 @@ async (page, options = {}) => {
     await page.getByRole('button', {name: 'Leave practice', exact: true}).click();
     await page.getByRole('button', {name: 'Vocabulary', exact: true}).click();
     await ready(native.id);
+    await page.locator('[data-vocab-view=all]').click();
     await openForm();
     await fillWord(duplicateTerm, 'double');
     let duplicateRequests = 0;

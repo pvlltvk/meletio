@@ -29,6 +29,11 @@ let recallReview = null;
 let recallDraft = '';
 let recallRevealed = false;
 let reviewTimer;
+let vocabularyView = 'today';
+let dailyReview = null;
+let dailyLoad = null;
+let dailyError = '';
+let dailyDraft = '';
 let reviewLoadedAt = 0;
 let searchQuery = '';
 let autoPronounce = false;
@@ -117,7 +122,16 @@ async function request(path, body, options = {}) {
   return result;
 }
 
+function invalidateDaily() {
+  dailyReview = null;
+  dailyLoad = null;
+  dailyError = '';
+}
+
 function clearPractice() {
+  invalidateDaily();
+  vocabularyView = 'today';
+  dailyDraft = '';
   clearTimeout(reviewTimer);
   review = null;
   recallReview = null;
@@ -426,13 +440,17 @@ function updateControls() {
     panel.innerHTML = failedOperation
       ? `<p>${escapeHtml(failedOperation.error)}</p>${failedOperation.conflict ? '<button class="secondary" data-reload="true">Reload saved practice</button>' : '<button class="secondary" data-retry="true">Try again</button>'}`
       : `<p>${deckLoaded ? 'Saving…' : 'Loading…'}</p>`;
-    if (screen === 'practice' && app.querySelector('.quiz-shell')) app.querySelector('.quiz-shell').append(panel);
+    if ((screen === 'practice' || screen === 'daily') && app.querySelector('.quiz-shell')) app.querySelector('.quiz-shell').append(panel);
     else app.prepend(panel);
   }
   app.classList.toggle('busy', Boolean(busy || importBusy || authoringEditor?.busy));
   app.querySelectorAll('button, input, select').forEach(control => {
     control.disabled = Boolean(busy || failedOperation || importBusy || authoringEditor?.busy) && !(importBusy && control.id === 'import-file') && !control.hasAttribute('data-retry') && !control.hasAttribute('data-reload') && !(importBusy && (control.hasAttribute('data-import-cancel') || control.hasAttribute('data-import-recover'))) && !(authoringEditor?.busy && (control.hasAttribute('data-authoring-cancel') || control.hasAttribute('data-authoring-discard') || control.hasAttribute('data-authoring-keep') || control.hasAttribute('data-logout')));
   });
+  if (screen === 'daily' && failedOperation) {
+    const leave = app.querySelector('[aria-label="Leave practice"]');
+    if (leave) leave.disabled = false;
+  }
   if (authoringEditor?.operation) app.querySelectorAll('.authoring-card input,.authoring-card select,.authoring-card button[type="submit"],[data-authoring-remove]').forEach(control => { control.disabled = true; });
   if (passwordPending) app.querySelectorAll('#password-form button,#password-form input').forEach(control => { control.disabled = true; });
   if (tokenPending) app.querySelectorAll('#token-controls button,#token-controls input').forEach(control => { control.disabled = true; });
@@ -526,7 +544,7 @@ async function initializeAccount() {
     if (user?.id !== result.user.id) { deck = undefined; deckShown = false; }
     user = result.user;
     accountLoaded = true;
-    await loadPractice();
+    await loadPractice(location.hash === '#practise-today' ? 'daily' : location.hash === '#vocabulary-today' ? 'vocabulary' : 'study');
     await restoreActiveImport();
   } catch (error) {
     if (current !== generation) return;
@@ -600,7 +618,14 @@ async function runOperation(operation) {
   } finally {
     if (current === generation) {
       busy = false;
-      if (operation.answerInput && user && screen === 'practice' && app.querySelector('.answers')) {
+      if (operation.dailyReveal && user && screen === 'daily' && dailyReview?.prompt?.id === operation.body.occurrenceId && app.querySelector('#daily-controls')) {
+        if (!failedOperation) {
+          app.querySelector('#daily-controls').innerHTML = dailyControls();
+          app.querySelector('#daily-answer')?.focus({preventScroll: true});
+        }
+        updateControls();
+        if (!failedOperation) prepareVisibleAudio();
+      } else if (operation.answerInput && user && screen === 'practice' && app.querySelector('.answers')) {
         if (!failedOperation) showAcceptedAnswer();
         updateControls();
         prepareVisibleAudio();
@@ -620,8 +645,9 @@ function saveTraining(path, body, accept, answerInput) {
 
 function saveAnswer(button, input, choice) {
   button.setAttribute('aria-pressed', 'true');
-  saveTraining(`/api/training/${attempt.id}/answer`, {position, ...choice, revision: attempt.revision}, async result => {
+  saveTraining(`/api/training/${attempt.id}/answer`, {position, ...choice, revision: attempt.revision, timeZone: dailyTimeZone()}, async result => {
     await useAttempt(result.attempt);
+    invalidateDaily();
     afterAnswer();
   }, input);
 }
@@ -695,7 +721,8 @@ function listenButton(word) {
 }
 
 function prepareVisibleAudio() {
-  const word = screen === 'detail' ? selectedWord : screen === 'practice' ? questions[position]?.word : null;
+  const prompt = screen === 'daily' ? dailyReview?.prompt : null;
+  const word = prompt && prompt.stage !== 'question' ? prompt.word : screen === 'detail' ? selectedWord : screen === 'practice' ? questions[position]?.word : null;
   if (word?.audio) audio.prepare?.(word.audio);
   updateAudioControls();
 }
@@ -764,11 +791,11 @@ function safeDirection(direction) {
 }
 
 function termMarkup(word, extra = '') {
-  return `<bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(exerciseDeck()?.termDir)}" ${extra}>${escapeHtml(word.term)}</bdi>`;
+  return `<bdi lang="${escapeHtml(word.termLang)}" dir="${safeDirection(word.termDir || exerciseDeck()?.termDir)}" ${extra}>${escapeHtml(word.term)}</bdi>`;
 }
 
 function meaningMarkup(word) {
-  return `<bdi lang="${escapeHtml(word.meaningLang)}" dir="${safeDirection(exerciseDeck()?.meaningDir)}">${escapeHtml(word.meaning)}</bdi>`;
+  return `<bdi lang="${escapeHtml(word.meaningLang)}" dir="${safeDirection(word.meaningDir || exerciseDeck()?.meaningDir)}">${escapeHtml(word.meaning)}</bdi>`;
 }
 
 function chrome(content, active = 'study') {
@@ -962,6 +989,8 @@ async function saveAuthoredContent(form) {
     lastSession = training.latestResult;
     rememberLearningSet(deck.id);
     authoringEditor = null;
+    vocabularyView = 'all';
+    invalidateDaily();
     screen = 'vocabulary';
     render();
     focusHeading();
@@ -1011,10 +1040,111 @@ function updateWordList({announceCount = false} = {}) {
   }
 }
 
+function dailyTimeZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
+
+function loadDaily() {
+  if (!serverBacked || !deck?.id || !user || dailyLoad) return;
+  dailyError = '';
+  const pending = request(`/api/today?deckId=${encodeURIComponent(deck.id)}&timeZone=${encodeURIComponent(dailyTimeZone())}`);
+  dailyLoad = pending;
+  pending.then(async result => {
+    if (dailyLoad !== pending) return;
+    if (deck.revision !== result.deckRevision) {
+      const content = await request(`/api/decks/${encodeURIComponent(deck.id)}`);
+      if (dailyLoad !== pending) return;
+      deck = content.deck;
+      if (selectedWord) selectedWord = terms().find(word => word.id === selectedWord.id);
+      if (deck.revision !== result.deckRevision) { dailyReview = null; return; }
+    }
+    if (dailyReview?.prompt?.id !== result.prompt?.id) dailyDraft = '';
+    dailyReview = result;
+  }).catch(error => {
+    if (dailyLoad !== pending) return;
+    if (error.status === 401) { clearAccount(); authError = 'Your session ended. Log in to continue.'; render(); }
+    else dailyError = error.message;
+  }).finally(() => {
+    if (dailyLoad !== pending) return;
+    dailyLoad = null;
+    if (!authoringEditor && !editDraft && (screen === 'detail' || screen === 'daily' || (screen === 'vocabulary' && vocabularyView === 'today'))) render();
+  });
+}
+
+function dailyLoading() {
+  return dailyError ? `<p class="account-error" role="alert">${escapeHtml(dailyError)}</p><button class="secondary" data-daily-load="true">Try again</button>` : '<p class="muted" role="status">Loading reviews…</p>';
+}
+
+function difficultyLabel(outcome, at) {
+  if (outcome === 'assisted') return 'Needed the answer';
+  return at && new Date(at).toDateString() === new Date().toDateString() ? 'Missed today' : 'Missed in practice';
+}
+
+function dailyList() {
+  if (!dailyReview || dailyError) return dailyLoading();
+  if (!dailyReview.queue.length && !dailyReview.prompt) return '<p class="empty">You’ve finished today’s reviews.</p>';
+  const words = new Map(terms().map(word => [word.id, word]));
+  const rows = dailyReview.queue.map(entry => {
+    const word = words.get(entry.wordId);
+    if (!word) return '';
+    const reason = entry.reason === 'due' ? 'Due today' : difficultyLabel(entry.reason, dailyReview.details[word.id]?.lastDifficulty?.at);
+    return `<button class="daily-row" data-word="${escapeHtml(word.id)}"><span><strong>${termMarkup(word)}</strong><small>${meaningMarkup(word)}</small></span><span class="daily-reason">${reason}</span></button>`;
+  }).join('');
+  return `<button class="primary" data-daily-action="start">${dailyReview.prompt ? 'Resume review' : 'Start review'}</button><div class="daily-list">${rows}</div>`;
+}
+
 function vocabulary() {
   if (!deck) { emptyLearningSets('vocabulary'); return; }
-  app.innerHTML = chrome(`<section class="intro"><h1>Vocabulary</h1><p>${terms().length} words in ${escapeHtml(deck.title)}.</p>${serverBacked && deck.authored ? '<button class="secondary" data-add-word="true">Add word</button>' : ''}</section>${terms().length ? `<label class="eyebrow" for="search">Search ${escapeHtml(langName(deck.termLang))} or ${escapeHtml(langName(deck.meaningLang))}</label><input id="search" class="search" type="search" placeholder="Find a word…" autocomplete="off" value="${escapeHtml(searchQuery)}">` : ''}<div id="word-grid" class="vocabulary-grid"></div>`, 'vocabulary');
-  updateWordList();
+  const today = serverBacked && vocabularyView === 'today';
+  const views = serverBacked ? `<div class="vocab-views" role="group" aria-label="Vocabulary view"><button data-vocab-view="today" aria-pressed="${today}">Practise today</button><button data-vocab-view="all" aria-pressed="${!today}">All words</button></div>` : '';
+  const allWords = `${terms().length ? `<label class="eyebrow" for="search">Search ${escapeHtml(langName(deck.termLang))} or ${escapeHtml(langName(deck.meaningLang))}</label><input id="search" class="search" type="search" placeholder="Find a word…" autocomplete="off" value="${escapeHtml(searchQuery)}">` : ''}<div id="word-grid" class="vocabulary-grid"></div>`;
+  app.innerHTML = chrome(`<section class="intro"><h1>Vocabulary</h1><p>${terms().length} words in ${escapeHtml(deck.title)}.</p>${serverBacked && deck.authored ? '<button class="secondary" data-add-word="true">Add word</button>' : ''}</section>${views}${today ? dailyList() : allWords}`, 'vocabulary');
+  if (!today) updateWordList();
+}
+
+function progressDetail(word) {
+  if (!serverBacked) return '';
+  if (!dailyReview || dailyError) return dailyLoading();
+  const evidence = dailyReview.details[word.id];
+  if (!evidence) return '';
+  const lines = [];
+  if (evidence.recallDays) lines.push(`Recalled without help on ${evidence.recallDays} ${evidence.recallDays === 1 ? 'day' : 'different days'}.`);
+  if (evidence.lastDifficulty) lines.push(`${difficultyLabel(evidence.lastDifficulty.outcome)} · ${new Date(evidence.lastDifficulty.at).toLocaleDateString()}`);
+  if (evidence.lastRecall !== null) lines.push(`Last recalled without help · ${new Date(evidence.lastRecall).toLocaleDateString()}`);
+  if (evidence.nextDue !== null) lines.push(`Next review · ${new Date(evidence.nextDue).toLocaleDateString()}`);
+  return lines.length ? `<section class="settings-card"><h2>Word progress</h2>${lines.map(line => `<p>${escapeHtml(line)}</p>`).join('')}</section>` : '<p class="footnote">No recorded recall yet.</p>';
+}
+
+function dailyControls() {
+  const prompt = dailyReview.prompt;
+  const word = prompt.word;
+  if (!word) return '';
+  if (prompt.stage === 'question') return `<div class="content-form"><label for="daily-draft">Your answer (optional)</label><input id="daily-draft" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(word.termDir)}" maxlength="256" autocomplete="off" value="${escapeHtml(dailyDraft)}"><div class="content-actions"><button class="primary" data-daily-action="declare">I recalled it</button><button class="secondary" data-daily-action="reveal">Show answer</button></div></div>`;
+  const actions = prompt.stage === 'declared' ? '<button class="primary" data-daily-action="confirm">Got it</button><button class="secondary" data-daily-action="miss">Review again</button>' : '<button class="primary" data-daily-action="next">Continue</button>';
+  return `<div class="feedback recall-reveal"><div><strong id="daily-answer" tabindex="-1">${termMarkup(word)}</strong>${dailyDraft ? `<small data-daily-draft-display>Your answer: ${escapeHtml(dailyDraft)}</small>` : ''}<small>${prompt.stage === 'declared' ? 'Did you recall this word?' : 'Needed the answer'}</small></div>${listenButton(word)}</div><div class="content-actions">${actions}</div>`;
+}
+
+function dailyPractice() {
+  const prompt = dailyReview?.prompt;
+  const word = prompt?.word;
+  if (dailyReview && !dailyError && !word) { screen = 'vocabulary'; vocabularyView = 'today'; vocabulary(); return; }
+  const content = word && !dailyError ? `<section class="quiz-card"><div class="prompt"><p>How do you say this in ${escapeHtml(langName(word.termLang))}?</p><h1>${meaningMarkup(word)}</h1></div></section><div id="daily-controls" class="answers recall-answers">${dailyControls()}</div><p id="audio-status" role="status" class="visually-hidden"></p>` : dailyLoading();
+  app.innerHTML = `<main class="quiz-shell"><div class="quiz-top"><button class="icon-button" data-screen="vocabulary" aria-label="Leave practice">${icon('close')}</button><strong>Practise today</strong></div>${content}</main>`;
+}
+
+function saveDaily(action) {
+  const id = dailyReview?.prompt?.id;
+  const dailyReveal = action === 'declare' || action === 'reveal';
+  if (action === 'confirm' || action === 'miss' || action === 'next') stopAudio();
+  runOperation({path: '/api/today', body: {deckId: deck.id, timeZone: dailyTimeZone(), action, ...(id && action !== 'start' ? {occurrenceId: id} : {}), requestId: operationId()}, dailyReveal, accept: result => {
+    if (result.prompt?.id !== id) dailyDraft = '';
+    dailyLoad = null;
+    dailyError = '';
+    dailyReview = result;
+    vocabularyView = 'today';
+    screen = result.prompt ? 'daily' : 'vocabulary';
+    if (screen === 'vocabulary' && deck.revision !== result.deckRevision) invalidateDaily();
+  }});
 }
 
 function contentFeedback() {
@@ -1027,7 +1157,7 @@ function detail(word) {
   const editable = serverBacked && deck.editable;
   const editor = editDraft ? `<form id="word-edit-form" class="content-form"><label>Word<input name="term" required maxlength="4096" lang="${escapeHtml(word.termLang)}" dir="${safeDirection(deck.termDir)}" value="${escapeHtml(editDraft.term)}"></label><label>Translation<input name="meaning" required maxlength="4096" lang="${escapeHtml(word.meaningLang)}" dir="${safeDirection(deck.meaningDir)}" value="${escapeHtml(editDraft.meaning)}"></label>${contentFeedback()}<div class="content-actions"><button class="primary" type="submit">Save changes</button><button class="secondary" type="button" data-edit-cancel="true">Cancel</button></div></form>` : `<div class="detail-heading"><h1>${termMarkup(word)}</h1>${listenButton(word) || '<span class="muted no-audio">No recording</span>'}</div><p class="detail-meaning">${meaningMarkup(word)}</p>${contentFeedback()}${editable && deleteConfirmation !== 'word' ? '<div class="content-actions"><button class="secondary" data-edit-word="true">Edit word</button><button class="text-button danger" data-delete-word="true">Delete word</button></div>' : ''}`;
   const confirmation = deleteConfirmation === 'word' ? `<section class="confirmation" role="alert"><p>Delete “${escapeHtml(word.term)}” from this set? Saved practice is kept.</p><div class="content-actions"><button class="primary danger-fill" data-confirm-delete-word="true">Delete word</button><button class="secondary" data-keep="true">Keep word</button></div></section>` : '';
-  app.innerHTML = chrome(`<button class="text-button" data-screen="vocabulary" aria-label="Back to vocabulary"><span aria-hidden="true">←</span> Vocabulary</button>${word.image ? `<img class="detail-image" src="${escapeHtml(word.image)}" alt="">` : ''}${editor}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>${confirmation}`, 'vocabulary');
+  app.innerHTML = chrome(`<button class="text-button" data-screen="vocabulary" aria-label="Back to vocabulary"><span aria-hidden="true">←</span> Vocabulary</button>${word.image ? `<img class="detail-image" src="${escapeHtml(word.image)}" alt="">` : ''}${editor}${editDraft ? '' : progressDetail(word)}<p id="audio-status" class="audio-status visually-hidden" role="status" aria-live="polite"></p>${confirmation}`, 'vocabulary');
 }
 
 async function mutateContent(action, values = {}) {
@@ -1061,6 +1191,7 @@ async function mutateContent(action, values = {}) {
     const result = await request(`/api/decks/${encodeURIComponent(deck.id)}`);
     if (current !== generation) return;
     deck = result.deck;
+    invalidateDaily();
     contentPending = null;
     deleteConfirmation = null;
     const summary = decks.find(item => item.id === deck.id);
@@ -1494,11 +1625,27 @@ function render() {
   else if (screen === 'study') study();
   else if (screen === 'vocabulary') vocabulary();
   else if (screen === 'detail') detail(selectedWord);
+  else if (screen === 'daily') dailyPractice();
   else if (screen === 'practice') practice();
   else if (screen === 'results') results();
   else if (screen === 'settings') settings();
   updateControls();
   prepareVisibleAudio();
+  if (serverBacked && user && deckLoaded && !authoringEditor) {
+    const reviewHash = screen === 'daily' ? '#practise-today' : screen === 'vocabulary' && vocabularyView === 'today' ? '#vocabulary-today' : '';
+    if (reviewHash && location.hash !== reviewHash) history.replaceState(null, '', reviewHash);
+    else if (!reviewHash && ['#practise-today', '#vocabulary-today'].includes(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+    if (deck && (screen === 'daily' || screen === 'detail' || (screen === 'vocabulary' && vocabularyView === 'today'))) {
+      if (!dailyReview && !dailyError) loadDaily();
+      else if (!document.hidden && !busy && !failedOperation && !editDraft) {
+        const midnight = new Date();
+        midnight.setHours(24, 0, 0, 0);
+        const now = Date.now();
+        const upcoming = Object.values(dailyReview?.details || {}).map(value => value.nextDue).filter(due => due > now);
+        reviewTimer = setTimeout(loadDaily, Math.max(100, Math.min(midnight.getTime(), ...upcoming) - Date.now()));
+      }
+    }
+  }
   const futureReview = [review, recallReview].filter(value => value && value.nextDue > value.asOf).sort((a, b) => a.nextDue - b.nextDue)[0];
   if (serverBacked && user && screen === 'study' && !authoringEditor && !busy && !failedOperation && !document.hidden && futureReview) {
     reviewTimer = setTimeout(() => { if (!authoringEditor && !busy && !failedOperation && screen === 'study') refreshStudy(); }, Math.min(Math.max(1000, futureReview.nextDue - futureReview.asOf - (performance.now() - reviewLoadedAt)), 2147483647));
@@ -1507,6 +1654,7 @@ function render() {
 
 let selectedWord;
 app.addEventListener('input', event => {
+  if (event.target.id === 'daily-draft') dailyDraft = event.target.value;
   if (event.target.id === 'recall-draft') recallDraft = event.target.value;
   if (event.target.closest('#create-set-form,#add-word-form')) { readAuthoringDraft(event.target.form); return; }
   if (event.target.closest('#word-edit-form') && editDraft) { editDraft = {term: app.querySelector('[name=term]').value, meaning: app.querySelector('[name=meaning]').value}; }
@@ -1606,11 +1754,19 @@ app.addEventListener('click', event => {
       return;
     }
     if (button.dataset.reload) {
-      if (user && accountLoaded) loadPractice('study');
+      if (failedOperation?.path === '/api/today') { failedOperation = null; invalidateDaily(); render(); }
+      else if (user && accountLoaded) loadPractice('study');
       else initializeAccount();
       return;
     }
+    if (failedOperation && screen === 'daily' && button.dataset.screen === 'vocabulary') {
+      failedOperation = null;
+      dailyDraft = '';
+    }
     if (failedOperation) return;
+    if (button.dataset.dailyLoad) { loadDaily(); return; }
+    if (button.dataset.vocabView) { vocabularyView = button.dataset.vocabView; render(); app.querySelector('[data-vocab-view][aria-pressed="true"]')?.focus({preventScroll: true}); return; }
+    if (button.dataset.dailyAction) { saveDaily(button.dataset.dailyAction); return; }
     if (button.dataset.authoringRetry) { saveAuthoredContent(); return; }
     if (button.dataset.authoringRemove && authoringEditor?.kind === 'word' && !authoringEditor.operation) {
       chooseAuthoringFile(button.dataset.authoringRemove);
@@ -1642,7 +1798,12 @@ app.addEventListener('click', event => {
     }
     if (button.dataset.restoreMedia && deck?.imported) { repairDestination = deck.id; render(); app.querySelector('#import-file')?.click(); return; }
     if (button.dataset.importView) {
-      if (importedDeckId && deck?.id !== importedDeckId) { deck = {id: importedDeckId}; loadPractice('vocabulary'); return; }
+      vocabularyView = 'all';
+      if (importedDeckId && deck?.id !== importedDeckId) {
+        deck = {id: importedDeckId};
+        loadPractice('vocabulary').then(() => { if (screen === 'vocabulary' && deck?.id === importedDeckId) { vocabularyView = 'all'; render(); } });
+        return;
+      }
       screen = 'vocabulary'; render(); focusHeading(); return;
     }
     if (button.dataset.accountMode) {
@@ -1689,11 +1850,16 @@ app.addEventListener('click', event => {
     clearSearchAnnouncement();
     stopAudio();
     const previousScreen = screen;
+    if (previousScreen === 'daily') dailyDraft = '';
     editDraft = null; renameDraft = null; deleteConfirmation = null; contentError = ''; contentPending = null;
     if (screen === 'vocabulary' && button.dataset.screen !== 'vocabulary') {
       searchQuery = document.querySelector('#search')?.value ?? searchQuery;
     }
-    if (button.dataset.screen === 'vocabulary' && screen !== 'detail') returnWordId = undefined;
+    if (button.dataset.screen === 'vocabulary' && screen !== 'detail') {
+      returnWordId = undefined;
+      vocabularyView = 'today';
+      invalidateDaily();
+    }
     screen = button.dataset.screen;
     render();
     if (screen === 'vocabulary') {
@@ -1715,6 +1881,7 @@ app.addEventListener('click', event => {
   } else if (button.dataset.resume) {
     startPractice({resume: true});
   } else if (button.dataset.word) {
+    if (screen !== 'vocabulary') vocabularyView = 'all';
     clearSearchAnnouncement();
     stopAudio();
     searchQuery = document.querySelector('#search')?.value ?? searchQuery;
@@ -1771,7 +1938,8 @@ app.addEventListener('click', event => {
     if (screen === 'results') focusHeading();
     else focusElement(document.querySelector('[data-answer]'));
   } else if (button.dataset.audio) {
-    const word = (serverBacked && attemptDeck && (screen === 'practice' || screen === 'results') ? attemptDeck.words : terms()).find(item => String(item.id) === button.dataset.audio);
+    const words = screen === 'daily' ? [dailyReview.prompt.word] : serverBacked && attemptDeck && (screen === 'practice' || screen === 'results') ? attemptDeck.words : terms();
+    const word = words.find(item => String(item.id) === button.dataset.audio);
     if (button.dataset.audioState === 'playing' || button.dataset.audioState === 'loading') { audio.stop(); return; }
     if (word?.audio) audio.play(word.audio, {wordId: word.id}).then(played => {
       if (played) clearNotice();
@@ -1824,7 +1992,10 @@ let noticeRevision = 0;
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { stopAudio(); clearTimeout(reviewTimer); }
-  else if (serverBacked && user && screen === 'study' && !authoringEditor && !busy && !failedOperation) refreshStudy();
+  else if (serverBacked && user && !authoringEditor && !busy && !failedOperation) {
+    if (screen === 'study') refreshStudy();
+    else if (screen === 'daily' || (screen === 'vocabulary' && vocabularyView === 'today')) loadDaily();
+  }
 });
 window.addEventListener('pagehide', () => {
   authoringEditor = null;
@@ -1833,6 +2004,10 @@ window.addEventListener('pagehide', () => {
   clearPasswordForm();
   clearTokenControls();
   clearRecallPrompt();
+  dailyDraft = '';
+  const dailyInput = app.querySelector('#daily-draft');
+  if (dailyInput) dailyInput.value = '';
+  app.querySelector('[data-daily-draft-display]')?.remove();
   const recallInput = app.querySelector('#recall-draft');
   if (recallInput) recallInput.value = '';
   app.querySelector('[data-recall-draft-display]')?.remove();
@@ -1846,7 +2021,10 @@ window.addEventListener('pageshow', event => {
     clearTokenControls();
     clearRecallPrompt();
     if (serverBacked && user && screen === 'study' && !busy && !failedOperation) refreshStudy();
-    else render();
+    else {
+      if (serverBacked && user && (screen === 'daily' || screen === 'vocabulary') && !busy && !failedOperation) invalidateDaily();
+      render();
+    }
   }
 });
 

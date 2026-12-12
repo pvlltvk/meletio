@@ -8,7 +8,7 @@ export function openDatabase(path: string): DatabaseSync {
   try {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     const version = db.prepare('PRAGMA user_version').get() as {user_version: number};
-    if (version.user_version > 7) throw new Error('Unsupported database schema version.');
+    if (version.user_version > 8) throw new Error('Unsupported database schema version.');
     db.exec('PRAGMA journal_mode = WAL;');
     if (version.user_version === 0) {
       db.exec(`BEGIN IMMEDIATE;
@@ -79,6 +79,27 @@ export function openDatabase(path: string): DatabaseSync {
         db.exec(`
           CREATE INDEX imported_media_owner_size ON imported_media(owner_id, size);
           PRAGMA user_version = 7;
+        `);
+      });
+    }
+    if (version.user_version < 8) {
+      transaction(db, () => {
+        db.exec(`
+          CREATE TABLE review_evidence (
+            owner_id TEXT NOT NULL REFERENCES users(id), deck_id TEXT NOT NULL, word_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            submission TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('recognized','self_graded','missed','assisted','recalled')),
+            practice_day TEXT NOT NULL, answered_at INTEGER NOT NULL, UNIQUE(owner_id,submission)
+          );
+          CREATE INDEX evidence_by_word ON review_evidence(owner_id,deck_id,word_id,fingerprint);
+          CREATE TABLE daily_prompts (
+            id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), deck_id TEXT NOT NULL, word_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, practice_day TEXT NOT NULL,
+            stage TEXT NOT NULL CHECK(stage IN ('question','declared','assisted')),
+            finished TEXT CHECK(finished IN ('confirm','miss','next','obsolete'))
+          );
+          CREATE UNIQUE INDEX active_daily_prompt ON daily_prompts(owner_id,deck_id) WHERE finished IS NULL;
+          CREATE INDEX daily_prompt_order ON daily_prompts(owner_id,deck_id,practice_day);
+          PRAGMA user_version = 8;
         `);
       });
     }

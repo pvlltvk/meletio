@@ -3,7 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {resolve} from 'node:path';
 import {transaction} from './database';
 import {ContentRepository, deckMetadata} from './content';
-import {Reviews} from './reviews';
+import {fingerprint, practiceCalendar, Reviews} from './reviews';
 import {ApiError, fields, invalid, stringField, type Attempt, type CompactAttempt, type Content, type Deck, type Question, type RecallGrade, type TrainingAnswer, type TrainingSnapshot, type Word} from './types';
 
 const {buildQuestions} = require(resolve(__dirname, '../../web/learning.js')) as {buildQuestions: (words: Word[]) => Question[]};
@@ -219,8 +219,8 @@ export class Training {
     return JSON.parse(row.question) as {wordId: string; optionIds: string[]};
   }
 
-  private reviewAnswer(userId: string, state: State, wordId: string, correct: boolean) {
-    if (state.mode !== 'lesson') return;
+  private reviewAnswer(userId: string, state: State, wordId: string, correct: boolean, timeZone: unknown) {
+    const calendar = practiceCalendar(timeZone);
     let current: Deck;
     try { current = this.content.deck(userId, state.deckId); }
     catch (error) {
@@ -232,13 +232,15 @@ export class Training {
     const snapshot = this.snapshot(userId, state.id);
     const saved = snapshot.words.find(word => word.id === wordId);
     if (!saved) throw new Error('Practice snapshot has an unknown word.');
-    this.reviews.answer(userId, current, word, snapshot.deck, saved, correct, this.now());
+    if (fingerprint(current, word) !== fingerprint(snapshot.deck, saved)) return;
+    const outcome = !correct ? 'missed' : state.exercise === 'recall' ? 'self_graded' : 'recognized';
+    this.reviews.record(userId, current, word, outcome, `training:${state.id}:${state.position}`, this.now(), calendar, state.mode === 'lesson' ? 'lesson' : 'none');
   }
 
   mutate(userId: string, action: string, id: string | undefined, body: Record<string, unknown>, compact = false) {
     if (id) this.stored(userId, id);
     if (!['start', 'answer', 'advance', 'retry'].includes(action)) invalid('Invalid practice action.');
-    const allowed = action === 'start' ? ['deckId', 'mode', 'exercise', 'requestId'] : action === 'answer' ? ['position', 'optionId', 'grade', 'revision', 'requestId'] : action === 'advance' ? ['position', 'revision', 'requestId'] : ['requestId'];
+    const allowed = action === 'start' ? ['deckId', 'mode', 'exercise', 'requestId'] : action === 'answer' ? ['position', 'optionId', 'grade', 'revision', 'requestId', 'timeZone'] : action === 'advance' ? ['position', 'revision', 'requestId'] : ['requestId'];
     fields(body, allowed);
     if (action === 'start' && body.mode !== undefined && body.mode !== 'lesson' && body.mode !== 'practice') invalid('Invalid practice mode.');
     if (action === 'start' && body.exercise !== undefined && (body.exercise !== 'recall' || body.mode !== 'lesson')) invalid('Invalid lesson exercise.');
@@ -281,7 +283,7 @@ export class Training {
             const optionId = recall && isRecallGrade(grade) ? grade : stringField(body.optionId, 'answer');
             if (!recall && !question.optionIds.includes(optionId)) invalid('Choose one of the offered answers.');
             const correct = recall ? optionId === 'got_it' : optionId === question.wordId;
-            this.reviewAnswer(userId, state, question.wordId, correct);
+            this.reviewAnswer(userId, state, question.wordId, correct, body.timeZone === undefined ? 'UTC' : body.timeZone);
             state.selected = optionId;
             if (normalized(state)) {
               this.db.prepare('INSERT INTO training_answers (attempt_id, position, word_id, option_id, correct) VALUES (?, ?, ?, ?, ?)').run(state.id, state.position, question.wordId, optionId, Number(correct));

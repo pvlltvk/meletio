@@ -56,6 +56,7 @@ async (page, options = {}) => {
     passed.push('Study has no decorative artwork; vocabulary illustrations and aligned four-size/RTL layout remain');
 
     await nav('vocabulary');
+    await page.locator('[data-vocab-view=all]').click();
     await page.locator('.word-card').first().click();
     await page.locator('[data-edit-word]').click();
     await page.locator('#word-edit-form [name=term]').fill(`${original.word.term} local`);
@@ -74,6 +75,7 @@ async (page, options = {}) => {
     await select('demo-ar');
     const arabic = await page.evaluate(() => ({title: deck.title, word: terms()[0], count: terms().length}));
     await nav('vocabulary');
+    await page.locator('[data-vocab-view=all]').click();
     await page.locator('.word-card').first().click();
     await page.locator('[data-edit-word]').click();
     await page.locator('#word-edit-form [name=meaning]').fill('Private Arabic translation');
@@ -211,6 +213,7 @@ async (page, options = {}) => {
     await page.evaluate(() => { const player = qaAudio.players.at(-1); player.start(); player.end(); });
     await page.waitForTimeout(250);
     check(await page.locator('[data-audio-loading=true]').count() === 0 && await page.evaluate(() => playback.state) === 'idle', 'Stale audio events/timer survived navigation');
+    await page.locator('[data-vocab-view=all]').click();
     await page.locator('.word-card').first().click();
     await page.locator('[data-audio]').click();
     await logout();
