@@ -7,6 +7,7 @@ import {Authoring} from './authoring';
 import {AuthLimitError} from './auth-limits';
 import {openDatabase} from './database';
 import {Training} from './training';
+import {DailyPractice} from './daily-practice';
 import {ContentRepository} from './content';
 import {Imports} from './imports';
 import {IMPORT_LIMITS} from './import-types';
@@ -154,6 +155,7 @@ export function createApplication(options: ApplicationOptions) {
   const mediaStorage = new MediaStorage(db, mediaLimits);
   const authoring = new Authoring(db, content, now, mediaStorage);
   const training = new Training(db, content, now);
+  const daily = new DailyPractice(db, content, now);
   const contentMutations = new ContentMutations(db, content, now);
   const imports = new Imports(db, content, options.stagingRoot || join(dirname(options.databasePath), 'import-staging'), now, mediaStorage);
   const webRoot = resolve(__dirname, '../../web');
@@ -293,6 +295,8 @@ export function createApplication(options: ApplicationOptions) {
         else if (method === 'POST' && operation === 'cancel') { fields(body, []); json(response, 200, imports.cancel(user.id, id)); }
         else throw new ApiError(405, 'method_not_allowed', 'Method not allowed.');
       }
+      else if (path === '/api/today' && method === 'GET') json(response, 200, daily.current(user.id, stringField(url.searchParams.get('deckId'), 'learning set'), url.searchParams.get('timeZone')));
+      else if (path === '/api/today' && method === 'POST') json(response, 200, daily.mutate(user.id, body));
       else if (path === '/api/training' && method === 'GET') json(response, 200, training.current(user.id, stringField(url.searchParams.get('deckId'), 'learning set'), compact));
       else if (path === '/api/training' && method === 'POST') json(response, 201, training.mutate(user.id, 'start', undefined, body, compact));
       else if (path === '/api/results' && method === 'GET') json(response, 200, {results: training.results(user.id, stringField(url.searchParams.get('deckId'), 'learning set'))});
