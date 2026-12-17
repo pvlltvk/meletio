@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {openDatabase} from '../server/database';
+import {fingerprint, Reviews} from '../server/reviews';
 import {Training} from '../server/training';
 import type {Content} from '../server/types';
 
@@ -117,5 +118,29 @@ test('a failed review write rolls back the accepted answer and receipt; a supers
     assert.equal(summary(training, 'one', 'a').due, 1);
     assert.equal(summary(training, 'one', 'b').due, 0);
     assert.equal(summary(training, 'two', 'a').due, 0);
+  } finally { db.close(); }
+});
+
+test('a lesson mixes due and new words half and half, and either side fills in when the other runs short', () => {
+  const db = openDatabase(':memory:');
+  try {
+    db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('one', 'one@example.com', 'hash', 0);
+    const now = 1_800_000_000_000;
+    const reviews = new Reviews(db);
+    const choose = (dueCount: number, newCount: number) => {
+      const deck = {...makeDeck('mix'), words: Array.from({length: dueCount + newCount}, (_, index) => ({...words[0], id: `mix-${index}`, term: `mix ${index}`}))};
+      db.prepare('DELETE FROM word_reviews').run();
+      deck.words.slice(0, dueCount).forEach((word, index) => db.prepare('INSERT INTO word_reviews VALUES (?,?,?,?,?,?,?)')
+        .run('one', deck.id, word.id, fingerprint(deck, word), 1, now - 1000 - index, now - 86_400_000));
+      const selected = reviews.select('one', deck, deck.words, now);
+      return {due: [...selected].filter(id => deck.words.findIndex(word => word.id === id) < dueCount).length,
+        fresh: [...selected].filter(id => deck.words.findIndex(word => word.id === id) >= dueCount).length};
+    };
+    assert.deepEqual(choose(30, 30), {due: 5, fresh: 5});
+    assert.deepEqual(choose(30, 2), {due: 8, fresh: 2});
+    assert.deepEqual(choose(3, 30), {due: 3, fresh: 7});
+    assert.deepEqual(choose(0, 30), {due: 0, fresh: 10});
+    assert.deepEqual(choose(30, 0), {due: 10, fresh: 0});
+    assert.deepEqual(choose(4, 3), {due: 4, fresh: 3});
   } finally { db.close(); }
 });

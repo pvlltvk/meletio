@@ -60,7 +60,9 @@ export class Reviews {
 
   select(userId: string, deck: Deck, eligible: Word[], now: number) {
     const {due, unseen} = this.words(userId, deck, eligible, now);
-    return new Set([...due.map(entry => entry.word), ...unseen].slice(0, lessonSize).map(word => word.id));
+    const dueCount = Math.min(due.length, Math.max(lessonSize / 2, lessonSize - unseen.length));
+    const newCount = Math.min(unseen.length, lessonSize - dueCount);
+    return new Set([...due.slice(0, dueCount).map(entry => entry.word), ...unseen.slice(0, newCount)].map(word => word.id));
   }
 
   record(userId: string, deck: Deck, word: Word, outcome: Outcome, submission: string, now: number,
